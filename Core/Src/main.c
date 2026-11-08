@@ -1,3 +1,7 @@
+//git add .
+//git commit -m "修改说明"
+//git push origin main
+
 /* USER CODE BEGIN Header */
 /**
   ******************************************************************************
@@ -30,7 +34,7 @@
 
 /*
  * 工程功能概览：
- * 1. USART1 接收形如 LA-30B-30E、VA3B-3E 的双电机控制命令；
+ * 1. USART1 接收形如 LA30B30E、VA1B-1E 的双输出轴控制命令；
  * 2. 主循环以 5 ms 周期生成 Motorevo MIT 控制量；
  * 3. 两台电机的控制量放入同一个 ID=0x20、DLC=64 的 CAN FD 广播帧；
  * 4. 接收电机反馈，用于角度限位、故障诊断和 CAN 超时恢复。
@@ -55,6 +59,12 @@
 #define MOTOR_BROADCAST_ID          (0x20U)
 #define MOTOR_BROADCAST_FRAME_SIZE  (64U)
 
+/* 外接减速倍率使用正数；方向系数为 +1 同向、-1 反向。 */
+#define MOTOR1_GEAR_RATIO           (3.0f) /* 电机转 3 圈，输出轴转 1 圈 */
+#define MOTOR2_GEAR_RATIO           (1.0f)
+#define MOTOR1_DIRECTION            (-1.0f) /* A 电机反向，保留 3 倍减速 */
+#define MOTOR2_DIRECTION            ( 1.0f)
+
 /*
  * CAN 通信参数映射范围，必须与电机上位机中保存的参数完全一致。
  * 物理量在发送前会按照这些范围线性映射为无符号整数。
@@ -75,14 +85,14 @@
 /*
  * MIT（力位混合）模式控制参数。
  * 启动时会把电机参数 Control Mode（索引 11）临时设置为 2，但不会写入 Flash。
- * 目标角度是相对电机机械零位的绝对角度；速度单位统一为 rad/s。
+ * 目标角度、反馈角度及串口速度均以外部输出轴为准，零位沿用电机机械零位。
  */
 #define MOTOR_INITIAL_POSITION_DEG   (0.0f) /* 未收到串口命令时的初始目标角度 */
 #define MOTOR_DEG_TO_RAD             (0.01745329251994329577f)
 #define MOTOR_RAD_TO_DEG             (57.295779513082320876f)
-#define MOTOR_POSITION_LIMIT_MIN_RAD (0.0f) /* 位置/速度模式统一的软件位置下限 */
-#define MOTOR_POSITION_LIMIT_MAX_RAD (45.0f * MOTOR_DEG_TO_RAD) /* 统一上限 45 度，约 0.785398 rad */
-#define MOTOR_VELOCITY_LIMIT_RAD_S   ( 3.0f)  /* 所有目标速度的统一限幅 */
+#define MOTOR_POSITION_LIMIT_MIN_RAD (0.0f) /* 外部输出轴的软件位置下限 */
+#define MOTOR_POSITION_LIMIT_MAX_RAD (45.0f * MOTOR_DEG_TO_RAD) /* 外部输出轴上限 45 度 */
+#define MOTOR_VELOCITY_LIMIT_RAD_S   ( 3.0f)  /* 电机侧速度上限；输出轴上限需除以减速比 */
 #define MOTOR_MIT_KP                 (30.0f)  /* MIT 位置刚度，Nm/rad */
 #define MOTOR_MIT_KD                 ( 2.0f)  /* MIT 速度阻尼，Nm/(rad/s) */
 #define MOTOR_MIT_TORQUE             ( 0.0f)  /* MIT 前馈扭矩，Nm */
@@ -107,15 +117,15 @@
 #define MOTOR_STARTUP_RETRY_MS          (500U) /* 通信失败后保留诊断并重试 */
 #define MOTOR_CONTROL_PERIOD_MS         ( 5U)   /* 控制帧固定发送周期 */
 #define MOTOR_CONTROL_DT_MAX_MS         (20U)   /* 调度延迟时轨迹积分的最大步长 */
-#define MOTOR_FEEDBACK_FRESH_MS         (50U)   /* 只使用近期反馈触发故障恢复 */
-#define MOTOR_FEEDBACK_REPORT_PERIOD_MS (100U)  /* UART 双电机反馈报告周期 */
+#define MOTOR_FEEDBACK_FRESH_MS         (50U)   /* 角度显示和故障恢复只使用近期反馈 */
+#define MOTOR_FEEDBACK_REPORT_PERIOD_MS (100U)  /* UART 双电机角度报告周期 */
 #define MOTOR_RECOVERY_ENABLE_DELAY_MS  (10U)   /* 清错后非阻塞等待再使能 */
 #define MOTOR_BUS_OFF_RETRY_MS          (20U)
 
 /*
  * 串口控制协议：
- * L A<电机 1 角度>B<电机 2 角度>E：位置模式，例如 LA-30B-30E；
- * V A<电机 1 速度>B<电机 2 速度>E：速度模式，例如 VA3B-3E。
+ * L A<输出轴 1 角度>B<输出轴 2 角度>E：位置模式，单位度，例如 LA30B30E；
+ * V A<输出轴 1 速度>B<输出轴 2 速度>E：速度模式，单位 rad/s，例如 VA1B-1E。
  */
 #define UART_COMMAND_BUFFER_SIZE       (24U)
 
@@ -193,14 +203,16 @@ typedef struct
 {
   uint8_t id;                         /* 电机 CAN 节点 ID，同时决定广播槽位 */
   const MotorevoRange_t *range;       /* 该型号电机的 MIT 物理量映射范围 */
+  float gear_ratio;                   /* 电机转角幅值 / 外部输出轴转角幅值 */
+  float direction;                    /* 输出轴到电机侧的方向系数：+1 或 -1 */
   volatile uint16_t feedback_position_raw;
   volatile uint16_t feedback_velocity_raw;
   volatile uint16_t feedback_torque_raw;
   volatile uint8_t feedback_temperature;
   volatile uint16_t feedback_status;
-  volatile float feedback_position_rad;    /* 解包后的位置，单位 rad */
-  volatile float feedback_velocity_rad_s;  /* 解包后的速度，单位 rad/s */
-  volatile float feedback_torque_nm;       /* 解包后的输出扭矩，单位 Nm */
+  volatile float feedback_position_rad;    /* 外部输出轴实际位置，单位 rad */
+  volatile float feedback_velocity_rad_s;  /* 外部输出轴实际速度，单位 rad/s */
+  volatile float feedback_torque_nm;       /* 电机侧反馈扭矩，未换算外接齿轮，单位 Nm */
   volatile int16_t feedback_temperature_c; /* 解包后的线圈温度，单位 °C */
   volatile uint32_t last_feedback_tick;
   volatile uint32_t can_tx_error_count;
@@ -208,11 +220,11 @@ typedef struct
   volatile uint32_t fault_recovery_count;
   volatile uint8_t feedback_seen;
   volatile uint32_t control_tx_count;
-  volatile float target_position_deg;    /* 当前目标角度，供 Watch 直接查看 */
-  volatile float target_position_rad;    /* 控制计算使用的目标角度 */
-  volatile float velocity_command_rad_s; /* 最近一次 V 命令给出的速度 */
+  volatile float target_position_deg;    /* 外部输出轴目标角度，供 Watch 查看 */
+  volatile float target_position_rad;    /* 外部输出轴目标角度，单位 rad */
+  volatile float velocity_command_rad_s; /* 最近一次 V 命令的输出轴速度 */
   volatile uint8_t serial_velocity_mode; /* 0=位置模式，非 0=速度模式 */
-  float command_position_rad;            /* 经过速度斜坡后的实际下发角度 */
+  float command_position_rad;            /* 速度斜坡后的输出轴角度；封包时换算倍率和方向 */
   uint32_t next_enable_retry_tick;       /* CAN 超时故障允许再次清错的时刻 */
   uint32_t recovery_enable_tick;         /* 清错后允许重新使能的时刻 */
   uint8_t recovery_enable_pending;       /* 已清错，正在等待重新使能 */
@@ -223,6 +235,8 @@ static MotorState_t motor_states[MOTOR_COUNT] =
   {
     .id = MOTOR1_ID,
     .range = &motor1_range,
+    .gear_ratio = MOTOR1_GEAR_RATIO,
+    .direction = MOTOR1_DIRECTION,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
     .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
@@ -230,6 +244,8 @@ static MotorState_t motor_states[MOTOR_COUNT] =
   {
     .id = MOTOR2_ID,
     .range = &motor2_range,
+    .gear_ratio = MOTOR2_GEAR_RATIO,
+    .direction = MOTOR2_DIRECTION,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
     .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
@@ -270,7 +286,7 @@ static volatile float uart_last_motor1_value;         /* 最近成功解析的�
 static volatile float uart_last_motor2_value;         /* 最近成功解析的电机 2 目标 */
 
 /* UART 反馈输出使用独立发送缓冲区，与接收中断并行工作。 */
-static uint8_t uart_feedback_tx_buffer[384U];
+static uint8_t uart_feedback_tx_buffer[96U];
 static volatile uint8_t uart_feedback_tx_busy;
 static volatile uint32_t uart_feedback_tx_count;
 static volatile uint32_t uart_feedback_tx_busy_count;
@@ -303,7 +319,7 @@ static void Motorevo_PackMit(float position_ref,
                              float kp,
                              float kd,
                              float torque_ref,
-                             const MotorevoRange_t *range,
+                             const MotorState_t *motor,
                              uint8_t data[8]);
 static HAL_StatusTypeDef Motorevo_SetControlModeMit(uint8_t motor_id);
 static HAL_StatusTypeDef Motorevo_ClearFault(uint8_t motor_id);
@@ -314,6 +330,9 @@ static void Motorevo_ReportStartup(const char *stage, uint8_t motor_id,
 /* 反馈接收、周期控制以及故障恢复任务。 */
 static void Motorevo_ConfigRxFilter(void);
 static void Motorevo_DrainRxFifo(void);
+static void Motorevo_ProcessFeedbackFrame(const FDCAN_RxHeaderTypeDef *header,
+                                           const uint8_t *data);
+static void Motorevo_DelayWithFeedback(uint32_t delay_ms);
 static void Motorevo_RunControlCycle(uint32_t now);
 static void Motorevo_RunMotorControl(MotorState_t *motor,
                                      uint32_t now,
@@ -399,7 +418,7 @@ int main(void)
 
   /* 启动失败时保持串口可用，重试通信；未确认两台电机的模式前不使能。 */
   Motorevo_ReportStartup("CAN_STARTED", 0U, HAL_OK);
-  HAL_Delay(MOTOR_STARTUP_SETTLE_MS);
+  Motorevo_DelayWithFeedback(MOTOR_STARTUP_SETTLE_MS);
   for (;;)
   {
     HAL_StatusTypeDef status = Motorevo_TryStartup();
@@ -415,7 +434,7 @@ int main(void)
     {
       Motorevo_ReportStartup("CAN_RESTART", 0U, status);
     }
-    HAL_Delay(MOTOR_STARTUP_RETRY_MS);
+    Motorevo_DelayWithFeedback(MOTOR_STARTUP_RETRY_MS);
   }
   Motorevo_ReportStartup("READY", 0U, HAL_OK);
 
@@ -441,7 +460,7 @@ int main(void)
     /* 高频非阻塞服务：应用串口目标、读取反馈、维护 CAN 和故障状态。 */
     Motorevo_ServiceUartCommand();
     Motorevo_DrainRxFifo();
-    Motorevo_ServiceFeedbackUart(now);
+    Motorevo_ServiceFeedbackUart(HAL_GetTick());
     Motorevo_ServiceFdcan(now);
     Motorevo_ServiceFaultRecovery(now);
 
@@ -533,6 +552,7 @@ void SystemClock_Config(void)
 static void Motorevo_ReportStartup(const char *stage, uint8_t motor_id,
                                    HAL_StatusTypeDef status)
 {
+#if MOTOR_UART_DIAGNOSTICS_ENABLED
   FDCAN_ProtocolStatusTypeDef protocol = {0};
   FDCAN_ErrorCountersTypeDef counters = {0};
   char line[224];
@@ -554,6 +574,11 @@ static void Motorevo_ReportStartup(const char *stage, uint8_t motor_id,
   {
     (void)HAL_UART_Transmit(&huart1, (uint8_t *)line, (uint16_t)length, 100U);
   }
+#else
+  (void)stage;
+  (void)motor_id;
+  (void)status;
+#endif
 }
 
 static HAL_StatusTypeDef Motorevo_TryStartup(void)
@@ -776,21 +801,26 @@ static HAL_StatusTypeDef Motorevo_SetControlModeMit(uint8_t motor_id)
       if (HAL_FDCAN_GetRxMessage(&hfdcan1,
                                  FDCAN_RX_FIFO0,
                                  &rx_header,
-                                 reply) == HAL_OK &&
-          rx_header.IdType == FDCAN_STANDARD_ID &&
-          rx_header.RxFrameType == FDCAN_DATA_FRAME &&
-          rx_header.DataLength == FDCAN_DLC_BYTES_8 &&
-          rx_header.Identifier == (uint32_t)(0x600U + motor_id) &&
-          reply[0] == motor_id &&
-          reply[1] == MOTOR_CONTROL_MODE_INDEX &&
-          reply[2] == MOTOR_CONTROL_MODE_MIT &&
-          reply[3] == 0x00U && reply[4] == 0x00U && reply[5] == 0x00U &&
-          reply[6] == 0x00U && reply[7] == 0xFFU)
+                                 reply) == HAL_OK)
       {
-        return HAL_OK;
+        /* 等待参数确认时也保留角度反馈，避免启动阶段丢弃电机数据。 */
+        Motorevo_ProcessFeedbackFrame(&rx_header, reply);
+        if (rx_header.IdType == FDCAN_STANDARD_ID &&
+            rx_header.RxFrameType == FDCAN_DATA_FRAME &&
+            rx_header.DataLength == FDCAN_DLC_BYTES_8 &&
+            rx_header.Identifier == (uint32_t)(0x600U + motor_id) &&
+            reply[0] == motor_id &&
+            reply[1] == MOTOR_CONTROL_MODE_INDEX &&
+            reply[2] == MOTOR_CONTROL_MODE_MIT &&
+            reply[3] == 0x00U && reply[4] == 0x00U && reply[5] == 0x00U &&
+            reply[6] == 0x00U && reply[7] == 0xFFU)
+        {
+          return HAL_OK;
+        }
       }
     }
 
+    Motorevo_ServiceFeedbackUart(HAL_GetTick());
     HAL_Delay(1);
   }
 
@@ -802,7 +832,7 @@ static void Motorevo_PackMit(float position_ref,
                              float kp,
                              float kd,
                              float torque_ref,
-                             const MotorevoRange_t *range,
+                             const MotorState_t *motor,
                              uint8_t data[8])
 {
   /*
@@ -812,10 +842,26 @@ static void Motorevo_PackMit(float position_ref,
    * Byte5 + Byte6 高半字节: Kd(12 bit)；
    * Byte6 低半字节 + Byte7: Tref(12 bit)。
    */
-  /* 最后一层限幅：任何调用路径的 MIT 位置参考都限制在 0~45 度（内部使用 rad）。 */
+  const MotorevoRange_t *range = motor->range;
+  float output_to_motor_scale = motor->gear_ratio * motor->direction;
+  float min_position_rad = MOTOR_POSITION_LIMIT_MIN_RAD * output_to_motor_scale;
+  float max_position_rad = MOTOR_POSITION_LIMIT_MAX_RAD * output_to_motor_scale;
+
+  /* 反向电机的两个限位端点次序相反，排序后用于检查电机侧量化边界。 */
+  if (min_position_rad > max_position_rad)
+  {
+    float temporary = min_position_rad;
+    min_position_rad = max_position_rad;
+    max_position_rad = temporary;
+  }
+
+  /* 上层控制量使用输出轴坐标，封包时统一转换到电机侧；通信映射范围保持原值。 */
   position_ref = Motorevo_Clamp(position_ref,
                                 MOTOR_POSITION_LIMIT_MIN_RAD,
-                                MOTOR_POSITION_LIMIT_MAX_RAD);
+                                MOTOR_POSITION_LIMIT_MAX_RAD) * output_to_motor_scale;
+  velocity_ref = Motorevo_Clamp(velocity_ref * output_to_motor_scale,
+                                -MOTOR_VELOCITY_LIMIT_RAD_S,
+                                MOTOR_VELOCITY_LIMIT_RAD_S);
   uint16_t position_raw = Motorevo_MapU16(position_ref,
                                           range->theta_min,
                                           range->theta_max);
@@ -828,14 +874,14 @@ static void Motorevo_PackMit(float position_ref,
                                         range->torque_min,
                                         range->torque_max);
 
-  /* 量化后也必须留在边界内：直接截断编码 0 rad 会得到略小于 0 的位置。 */
+  /* 量化后也必须留在电机侧边界内，兼容同向和反向电机。 */
   if (Motorevo_UnmapU16(position_raw, range->theta_min, range->theta_max) <
-      MOTOR_POSITION_LIMIT_MIN_RAD)
+      min_position_rad)
   {
     position_raw++;
   }
   else if (Motorevo_UnmapU16(position_raw, range->theta_min, range->theta_max) >
-           MOTOR_POSITION_LIMIT_MAX_RAD)
+           max_position_rad)
   {
     position_raw--;
   }
@@ -882,64 +928,76 @@ static void Motorevo_ConfigRxFilter(void)
   }
 }
 
+static void Motorevo_ProcessFeedbackFrame(const FDCAN_RxHeaderTypeDef *header,
+                                           const uint8_t *data)
+{
+  if ((header->IdType != FDCAN_STANDARD_ID) ||
+      (header->RxFrameType != FDCAN_DATA_FRAME) ||
+      (header->DataLength != FDCAN_DLC_BYTES_8))
+  {
+    return;
+  }
+
+  int8_t motor_index = Motorevo_FindMotorIndex(header->Identifier);
+  if (motor_index < 0)
+  {
+    return;
+  }
+  MotorState_t *motor = &motor_states[(uint8_t)motor_index];
+
+  /*
+   * CAN_MASTER=-1 时反馈 ID 为 Motor ID。
+   * Byte0~1 是高字节在前的实际位置，不是控制命令的目标角度。
+   * 按 CAN COM Theta MIN/MAX 还原电机 rad，再换算减速比和方向得到输出轴 rad。
+   */
+  motor->feedback_position_raw = ((uint16_t)data[0] << 8) | data[1];
+  motor->feedback_velocity_raw =
+      ((uint16_t)data[2] << 4) | ((data[3] >> 4) & 0x0FU);
+  motor->feedback_torque_raw =
+      ((uint16_t)(data[3] & 0x0FU) << 8) | data[4];
+  motor->feedback_temperature = data[5];
+  motor->feedback_status = ((uint16_t)data[6] << 8) | data[7];
+  motor->feedback_position_rad =
+      Motorevo_UnmapU16(motor->feedback_position_raw,
+                        motor->range->theta_min,
+                        motor->range->theta_max) / motor->gear_ratio * motor->direction;
+  motor->feedback_velocity_rad_s =
+      Motorevo_UnmapU12(motor->feedback_velocity_raw,
+                        motor->range->velocity_min,
+                        motor->range->velocity_max) / motor->gear_ratio * motor->direction;
+  motor->feedback_torque_nm =
+      Motorevo_UnmapU12(motor->feedback_torque_raw,
+                        motor->range->torque_min,
+                        motor->range->torque_max);
+  motor->feedback_temperature_c = (int16_t)data[5] - 40;
+  motor->last_feedback_tick = HAL_GetTick();
+  motor->feedback_seen = 1U;
+}
+
 static void Motorevo_DrainRxFifo(void)
 {
   FDCAN_RxHeaderTypeDef rx_header;
-  uint8_t data[MOTOR_BROADCAST_FRAME_SIZE]; /* 长帧也能安全取出后丢弃 */
+  uint8_t data[MOTOR_BROADCAST_FRAME_SIZE];
 
-  /* 一次循环清空 FIFO，防止双电机反馈积压并占满消息 RAM。 */
   while (HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, FDCAN_RX_FIFO0) > 0U)
   {
-    if (HAL_FDCAN_GetRxMessage(&hfdcan1,
-                               FDCAN_RX_FIFO0,
-                               &rx_header,
-                               data) == HAL_OK &&
-        rx_header.IdType == FDCAN_STANDARD_ID &&
-        rx_header.RxFrameType == FDCAN_DATA_FRAME &&
-        rx_header.DataLength == FDCAN_DLC_BYTES_8)
+    if (HAL_FDCAN_GetRxMessage(&hfdcan1, FDCAN_RX_FIFO0,
+                               &rx_header, data) == HAL_OK)
     {
-      int8_t motor_index =
-          Motorevo_FindMotorIndex(rx_header.Identifier);
-
-      if (motor_index >= 0)
-      {
-        MotorState_t *motor = &motor_states[(uint8_t)motor_index];
-
-        /*
-         * 反馈帧格式（ID = Motor ID，因为 CAN_MASTER = -1）：
-         * Byte0~1：实际位置 16 位；
-         * Byte2 + Byte3 高 4 位：实际速度 12 位；
-         * Byte3 低 4 位 + Byte4：实际扭矩 12 位；
-         * Byte5：线圈温度；Byte6~7：使能状态和故障位。
-         */
-        motor->feedback_position_raw =
-            ((uint16_t)data[0] << 8) | data[1];
-        motor->feedback_velocity_raw =
-            ((uint16_t)data[2] << 4) | ((data[3] >> 4) & 0x0FU);
-        motor->feedback_torque_raw =
-            ((uint16_t)(data[3] & 0x0FU) << 8) | data[4];
-        motor->feedback_temperature = data[5];
-        motor->feedback_status = ((uint16_t)data[6] << 8) | data[7];
-
-        /* 按新型号电机的 CAN COM 范围将原始字段还原为工程物理单位。 */
-        motor->feedback_position_rad =
-            Motorevo_UnmapU16(motor->feedback_position_raw,
-                              motor->range->theta_min,
-                              motor->range->theta_max);
-        motor->feedback_velocity_rad_s =
-            Motorevo_UnmapU12(motor->feedback_velocity_raw,
-                              motor->range->velocity_min,
-                              motor->range->velocity_max);
-        motor->feedback_torque_nm =
-            Motorevo_UnmapU12(motor->feedback_torque_raw,
-                              motor->range->torque_min,
-                              motor->range->torque_max);
-        /* 手册规定 Byte5: 0x00=-40°C，0xFF=215°C，线性关系正好为 raw-40。 */
-        motor->feedback_temperature_c = (int16_t)data[5] - 40;
-        motor->last_feedback_tick = HAL_GetTick();
-        motor->feedback_seen = 1U;
-      }
+      Motorevo_ProcessFeedbackFrame(&rx_header, data);
     }
+  }
+}
+
+/* 启动/重试等待期间继续收角度并输出，不下发新的运动控制帧。 */
+static void Motorevo_DelayWithFeedback(uint32_t delay_ms)
+{
+  uint32_t start = HAL_GetTick();
+  while ((uint32_t)(HAL_GetTick() - start) < delay_ms)
+  {
+    Motorevo_DrainRxFifo();
+    Motorevo_ServiceFeedbackUart(HAL_GetTick());
+    HAL_Delay(1U);
   }
 }
 
@@ -976,9 +1034,6 @@ static int Motorevo_FormatSignedMilli(char *buffer,
 static void Motorevo_ServiceFeedbackUart(uint32_t now)
 {
   size_t buffer_offset = 0U;
-  char theta_text[24];
-  char velocity_text[24];
-  char torque_text[24];
 
   if ((int32_t)(now - uart_next_feedback_report_tick) < 0)
   {
@@ -998,75 +1053,39 @@ static void Motorevo_ServiceFeedbackUart(uint32_t now)
        motor_index++)
   {
     const MotorState_t *motor = &motor_states[motor_index];
-    int theta_length = Motorevo_FormatSignedMilli(theta_text,
-                                                  sizeof(theta_text),
-                                                  motor->feedback_position_rad);
-    int velocity_length = Motorevo_FormatSignedMilli(velocity_text,
-                                                     sizeof(velocity_text),
-                                                     motor->feedback_velocity_rad_s);
-    int torque_length = Motorevo_FormatSignedMilli(torque_text,
-                                                   sizeof(torque_text),
-                                                   motor->feedback_torque_nm);
-    int line_length;
+    char angle_text[24] = "NA";
+    uint8_t fresh = (motor->feedback_seen != 0U) &&
+        ((uint32_t)(now - motor->last_feedback_tick) <= MOTOR_FEEDBACK_FRESH_MS);
 
-    if ((theta_length < 0) || (velocity_length < 0) || (torque_length < 0))
+    /* 不把未收到或已过期的位置当成 0 度，也不重复发送旧角度。 */
+    if (fresh != 0U)
     {
-      uart_feedback_tx_error_count++;
-      return;
+      int angle_length = Motorevo_FormatSignedMilli(
+          angle_text, sizeof(angle_text), motor->feedback_position_rad * MOTOR_RAD_TO_DEG);
+      if ((angle_length < 0) || ((size_t)angle_length >= sizeof(angle_text)))
+      {
+        uart_feedback_tx_error_count++;
+        return;
+      }
     }
 
-    line_length = snprintf((char *)&uart_feedback_tx_buffer[buffer_offset],
-                           sizeof(uart_feedback_tx_buffer) - buffer_offset,
-                           "M%u fb=%u theta=%srad velocity=%srad/s torque=%sNm temp=%dC status=0x%04X\r\n",
-                           (unsigned)(motor->id),
-                           (unsigned)(motor->feedback_seen != 0U),
-                           theta_text,
-                           velocity_text,
-                           torque_text,
-                           (int)motor->feedback_temperature_c,
-                           (unsigned)motor->feedback_status);
-
+    int line_length = snprintf(
+        (char *)&uart_feedback_tx_buffer[buffer_offset],
+        sizeof(uart_feedback_tx_buffer) - buffer_offset,
+        "M%u=%s%s%s",
+        (unsigned)motor->id, angle_text, (fresh != 0U) ? "deg" : "",
+        (motor_index + 1U < MOTOR_COUNT) ? "," : "\r\n");
     if ((line_length < 0) ||
-        ((size_t)line_length >= (sizeof(uart_feedback_tx_buffer) - buffer_offset)))
+        ((size_t)line_length >= sizeof(uart_feedback_tx_buffer) - buffer_offset))
     {
       uart_feedback_tx_error_count++;
       return;
     }
-
     buffer_offset += (size_t)line_length;
   }
 
-  /* 与反馈一起报告命令接收状态，区分“收到电机反馈”和“串口命令已应用”。 */
-  if ((Motorevo_FormatSignedMilli(theta_text, sizeof(theta_text),
-                                  motor_states[0].target_position_rad) < 0) ||
-      (Motorevo_FormatSignedMilli(velocity_text, sizeof(velocity_text),
-                                  motor_states[1].target_position_rad) < 0))
-  {
-    uart_feedback_tx_error_count++;
-    return;
-  }
-  int command_line_length = snprintf(
-      (char *)&uart_feedback_tx_buffer[buffer_offset],
-      sizeof(uart_feedback_tx_buffer) - buffer_offset,
-      "CMD rx=%lu ok=%lu bad=%lu ue=%lu parse=%u mode=%u A=%srad B=%srad\r\n",
-      (unsigned long)uart_received_byte_count,
-      (unsigned long)uart_valid_command_count,
-      (unsigned long)uart_invalid_command_count,
-      (unsigned long)uart_receive_error_count,
-      (unsigned)uart_last_parse_result,
-      (unsigned)uart_last_command_mode,
-      theta_text, velocity_text);
-  if ((command_line_length < 0) ||
-      ((size_t)command_line_length >= (sizeof(uart_feedback_tx_buffer) - buffer_offset)))
-  {
-    uart_feedback_tx_error_count++;
-    return;
-  }
-  buffer_offset += (size_t)command_line_length;
-
   uart_feedback_tx_busy = 1U;
-  if (HAL_UART_Transmit_IT(&huart1,
-                           uart_feedback_tx_buffer,
+  if (HAL_UART_Transmit_IT(&huart1, uart_feedback_tx_buffer,
                            (uint16_t)buffer_offset) != HAL_OK)
   {
     uart_feedback_tx_busy = 0U;
@@ -1098,6 +1117,7 @@ static void Motorevo_RunMotorControl(MotorState_t *motor,
    * 速度斜坡限制相邻控制周期的角度变化，最后执行安全角度钳位。
    */
   float velocity_ref_rad_s = 0.0f;
+  float velocity_limit_rad_s = MOTOR_VELOCITY_LIMIT_RAD_S / motor->gear_ratio;
   float min_position_rad = MOTOR_POSITION_LIMIT_MIN_RAD;
   float max_position_rad = MOTOR_POSITION_LIMIT_MAX_RAD;
   uint8_t velocity_mode = motor->serial_velocity_mode;
@@ -1108,9 +1128,7 @@ static void Motorevo_RunMotorControl(MotorState_t *motor,
       (motor->feedback_seen != 0U) &&
       ((uint32_t)(now - motor->last_feedback_tick) <= MOTOR_FEEDBACK_FRESH_MS))
   {
-    float actual_position_rad = Motorevo_UnmapU16(motor->feedback_position_raw,
-                                                  motor->range->theta_min,
-                                                  motor->range->theta_max);
+    float actual_position_rad = motor->feedback_position_rad;
 
     if ((actual_position_rad <= min_position_rad) &&
         (requested_velocity_rad_s < 0.0f))
@@ -1150,17 +1168,17 @@ static void Motorevo_RunMotorControl(MotorState_t *motor,
 
   {
     float position_error = motor->target_position_rad - motor->command_position_rad;
-    float max_position_step = MOTOR_VELOCITY_LIMIT_RAD_S * position_dt;
+    float max_position_step = velocity_limit_rad_s * position_dt;
 
     if (position_error > max_position_step)
     {
       motor->command_position_rad += max_position_step;
-      velocity_ref_rad_s = MOTOR_VELOCITY_LIMIT_RAD_S;
+      velocity_ref_rad_s = velocity_limit_rad_s;
     }
     else if (position_error < -max_position_step)
     {
       motor->command_position_rad -= max_position_step;
-      velocity_ref_rad_s = -MOTOR_VELOCITY_LIMIT_RAD_S;
+      velocity_ref_rad_s = -velocity_limit_rad_s;
     }
     else
     {
@@ -1170,8 +1188,8 @@ static void Motorevo_RunMotorControl(MotorState_t *motor,
   }
 
   velocity_ref_rad_s = Motorevo_Clamp(velocity_ref_rad_s,
-                                      -MOTOR_VELOCITY_LIMIT_RAD_S,
-                                      MOTOR_VELOCITY_LIMIT_RAD_S);
+                                      -velocity_limit_rad_s,
+                                      velocity_limit_rad_s);
 
   /* 位置模式和速度模式都使用近期反馈，禁止边界处继续给出向外的速度参考。
    * 位置参考仍保留在软件范围内，允许电机向范围内纠偏。
@@ -1192,7 +1210,7 @@ static void Motorevo_RunMotorControl(MotorState_t *motor,
                    MOTOR_MIT_KP,
                    MOTOR_MIT_KD,
                    MOTOR_MIT_TORQUE,
-                   motor->range,
+                   motor,
                    data);
 }
 
@@ -1495,12 +1513,15 @@ static UartParseResult_t Motorevo_ParseUartCommand(
        motor_index++)
   {
     float value = requested_values[motor_index];
+    const MotorState_t *motor = &motor_states[motor_index];
 
     if (command_mode == UART_COMMAND_MODE_POSITION)
     {
-      /* 先拒绝超出电机通信映射的值，再钳位到本机构的安全角度。 */
-      if ((value < (MOTOR_THETA_MIN * MOTOR_RAD_TO_DEG)) ||
-          (value > (MOTOR_THETA_MAX * MOTOR_RAD_TO_DEG)))
+      /* 串口输入为输出轴角度，先换算到电机侧检查通信映射范围。 */
+      float motor_position_rad =
+          value * MOTOR_DEG_TO_RAD * motor->gear_ratio * motor->direction;
+      if ((motor_position_rad < motor->range->theta_min) ||
+          (motor_position_rad > motor->range->theta_max))
       {
         return UART_PARSE_ERROR_RANGE;
       }
@@ -1513,16 +1534,19 @@ static UartParseResult_t Motorevo_ParseUartCommand(
     }
     else
     {
-      /* 串口速度最终统一限制为 +/-3 rad/s。 */
-      if ((value < MOTOR_VELOCITY_MIN) || (value > MOTOR_VELOCITY_MAX))
+      /* V 命令同样使用输出轴坐标，电机侧仍不超过原来的速度上限。 */
+      float motor_velocity_rad_s = value * motor->gear_ratio * motor->direction;
+      float output_velocity_limit = MOTOR_VELOCITY_LIMIT_RAD_S / motor->gear_ratio;
+      if ((motor_velocity_rad_s < motor->range->velocity_min) ||
+          (motor_velocity_rad_s > motor->range->velocity_max))
       {
         return UART_PARSE_ERROR_RANGE;
       }
 
       requested_values[motor_index] =
           Motorevo_Clamp(value,
-                         -MOTOR_VELOCITY_LIMIT_RAD_S,
-                         MOTOR_VELOCITY_LIMIT_RAD_S);
+                         -output_velocity_limit,
+                         output_velocity_limit);
     }
   }
 
@@ -1774,12 +1798,14 @@ void MPU_Config(void)
 void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
+#if MOTOR_UART_DIAGNOSTICS_ENABLED
   /* 串口已初始化时报告外设初始化错误，避免无提示停止。 */
   if ((huart1.Instance == USART1) && (huart1.gState == HAL_UART_STATE_READY))
   {
     static const uint8_t message[] = "FATAL peripheral init failed; check FDCAN/UART in debugger\r\n";
     (void)HAL_UART_Transmit(&huart1, message, sizeof(message) - 1U, 100U);
   }
+#endif
   __disable_irq();
   while (1)
   {

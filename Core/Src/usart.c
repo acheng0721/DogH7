@@ -67,9 +67,11 @@ void MX_USART1_UART_Init(void)
   }
   /* USER CODE BEGIN USART1_Init 2 */
 
+#if MOTOR_UART_DIAGNOSTICS_ENABLED
   /* USART1 is initialized before FDCAN so a CAN init failure is visible. */
   static const uint8_t boot_message[] = "BOOT UART1 ready\r\n";
   (void)HAL_UART_Transmit(&huart1, boot_message, sizeof(boot_message) - 1U, 100U);
+#endif
 
   /* USER CODE END USART1_Init 2 */
 

@@ -60,6 +60,9 @@ void Error_Handler(void);
 
 /* USER CODE BEGIN Private defines */
 
+/* 角度查看时关闭启动/错误日志，USART1 只发送双电机实测角度。 */
+#define MOTOR_UART_DIAGNOSTICS_ENABLED 0
+
 /* USER CODE END Private defines */
 
 #ifdef __cplusplus
