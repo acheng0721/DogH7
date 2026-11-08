@@ -6,7 +6,10 @@
             "hidden": true,
             "generator": "Ninja",
             "binaryDir": "${sourceDir}/build/${presetName}",
-		    "toolchainFile": "${sourceDir}/cmake/gcc-arm-none-eabi.cmake",
+            "toolchainFile": "${sourceDir}/cmake/gcc-arm-none-eabi.cmake",
+            "environment": {
+                "PATH": "$penv{HOME}/.local/share/dogh7-tools/bin:$penv{PATH}"
+            },
             "cacheVariables": {
             }
         },
@@ -33,6 +36,16 @@
         {
             "name": "Release",
             "configurePreset": "Release"
+        },
+        {
+            "name": "Flash",
+            "configurePreset": "Debug",
+            "targets": ["flash"]
+        },
+        {
+            "name": "CheckConnection",
+            "configurePreset": "Debug",
+            "targets": ["check-connection"]
         }
     ]
 }

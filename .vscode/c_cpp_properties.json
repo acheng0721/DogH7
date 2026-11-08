@@ -1,11 +1,12 @@
 {
     "configurations": [
         {
-            "name": "STM32",
+            "name": "STM32 Linux",
             "compileCommands": "${workspaceFolder}/build/Debug/compile_commands.json",
-            "intelliSenseMode": "windows-msvc-x64",
-            "cStandard": "c17",
-            "cppStandard": "gnu++14"
+            "intelliSenseMode": "linux-gcc-arm",
+            "cStandard": "c11",
+            "cppStandard": "gnu++14",
+            "configurationProvider": "ms-vscode.cmake-tools"
         }
     ],
     "version": 4

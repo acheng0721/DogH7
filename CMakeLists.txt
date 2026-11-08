@@ -25,7 +25,7 @@ set(CMAKE_PROJECT_NAME DogH7)
 set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
 
 # Core project settings
-project(${CMAKE_PROJECT_NAME})
+project(${CMAKE_PROJECT_NAME} LANGUAGES C ASM)
 message("Build type: " ${CMAKE_BUILD_TYPE})
 
 # Enable CMake support for ASM and C languages
@@ -66,3 +66,35 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
 
     # Add user defined libraries
 )
+
+# Firmware images for programmers that accept binary or Intel HEX files.
+add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_OBJCOPY} -O ihex $<TARGET_FILE:${CMAKE_PROJECT_NAME}>
+            ${CMAKE_CURRENT_BINARY_DIR}/${CMAKE_PROJECT_NAME}.hex
+    COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${CMAKE_PROJECT_NAME}>
+            ${CMAKE_CURRENT_BINARY_DIR}/${CMAKE_PROJECT_NAME}.bin
+    COMMAND ${CMAKE_SIZE} $<TARGET_FILE:${CMAKE_PROJECT_NAME}>
+    BYPRODUCTS
+        ${CMAKE_CURRENT_BINARY_DIR}/${CMAKE_PROJECT_NAME}.hex
+        ${CMAKE_CURRENT_BINARY_DIR}/${CMAKE_PROJECT_NAME}.bin
+    VERBATIM
+)
+
+find_program(OPENOCD_EXECUTABLE NAMES openocd)
+if(OPENOCD_EXECUTABLE)
+    add_custom_target(flash
+        COMMAND ${OPENOCD_EXECUTABLE} -f ${CMAKE_SOURCE_DIR}/openocd.cfg
+                -c "program {$<TARGET_FILE:${CMAKE_PROJECT_NAME}>} verify reset exit"
+        DEPENDS ${CMAKE_PROJECT_NAME}
+        USES_TERMINAL
+        VERBATIM
+    )
+    add_custom_target(check-connection
+        COMMAND ${OPENOCD_EXECUTABLE} -f ${CMAKE_SOURCE_DIR}/openocd.cfg
+                -c "init; targets; shutdown"
+        USES_TERMINAL
+        VERBATIM
+    )
+else()
+    message(STATUS "OpenOCD not found: flash targets disabled. Run scripts/setup-linux.sh and configure again.")
+endif()
