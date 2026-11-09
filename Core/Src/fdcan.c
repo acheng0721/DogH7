@@ -39,7 +39,7 @@ void MX_FDCAN1_Init(void)
   /* PLL1Q = 80 MHz: nominal 80/(4*(1+15+4)) = 1 Mbps;
    * data 80/(1*(1+11+4)) = 5 Mbps. RX/TX elements support 64-byte FD frames. */
 
-/* USER CODE END FDCAN1_Init 1 */
+  /* USER CODE END FDCAN1_Init 1 */
   hfdcan1.Instance = FDCAN1;
   hfdcan1.Init.FrameFormat = FDCAN_FRAME_FD_BRS;
   hfdcan1.Init.Mode = FDCAN_MODE_NORMAL;

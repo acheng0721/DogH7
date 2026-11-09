@@ -57,10 +57,14 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
+#define W5500_CS_Pin GPIO_PIN_0
+#define W5500_CS_GPIO_Port GPIOB
+#define W5500_RST_Pin GPIO_PIN_1
+#define W5500_RST_GPIO_Port GPIOB
 
 /* USER CODE BEGIN Private defines */
 
-/* 角度查看时关闭启动/错误日志，USART1 只发送双电机实测角度。 */
+/* USART1 仅保留可选诊断；电机控制及角度反馈通过 W5500 UDP。 */
 #define MOTOR_UART_DIAGNOSTICS_ENABLED 0
 
 /* USER CODE END Private defines */

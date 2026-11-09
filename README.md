@@ -77,29 +77,46 @@ sudo udevadm control --reload-rules
 - `Ctrl+Shift+B`：编译 Debug。
 - “终端 → 运行任务 → Flash with OpenOCD”：编译并烧录。
 - “终端 → 运行任务 → Check ST-Link connection”：检查连接。
-- `F5`，选择 `Debug with OpenOCD`：编译、下载并停在 `main`，开始调试。
+- `F5`，选择 `Debug with OpenOCD`：当前编译、下载并自动运行 UDP 原样回显 Demo。
+  `UDP Echo with OpenOCD` 是相同功能的明确命名入口，均使用 `build/Echo/DogH7.elf`。
+- 电机固件调试单独选择 `Motor control with OpenOCD`：编译、下载 `build/Debug/DogH7.elf`，
+  并停在 `main`；按 F5 继续后才会初始化外设并进入电机启动流程。
 
 调试器使用上述用户目录中的 OpenOCD 和 GDB，无需填写 Windows 工具路径。
 
-## 串口角度反馈
+## W5500 UDP 控制和角度反馈
 
-USART1 使用 **115200 baud、8 数据位、无校验、1 停止位、无流控**。
-板上 PA9（TX）接 USB 转串口的 RX，并连接 GND。
+先验证通信可烧录独立的 **UDP 原样回显 Demo**：
+`./scripts/flash.sh Echo`。电脑发送什么字节，板子就返回相同字节；此版本跳过电机启动和控制。
+Packet Sender 设置及完整步骤见 [UDP 回显 Demo](docs/UDP_ECHO_DEMO.md)。
+恢复电机控制使用 `./scripts/flash.sh Debug`。以下内容对应正常电机固件。
 
-每 100 ms 输出一行两台电机外部输出轴的实际角度，单位为度，保留三位小数。
-输出格式示例：
+电机命令改为通过 W5500 网口接收，USART1 不再接收控制命令。
+接线、CubeMX 设置、电脑网卡配置及调试步骤见 [W5500 UDP 使用说明](docs/W5500_UDP.md)。
+
+- 下位机：`192.168.10.50:5000`，掩码 `255.255.255.0`。
+- 电脑有线网卡：`192.168.10.100/24`，测试程序本地 UDP 端口为 `5001`。
+- 每个 UDP 数据包包含一条完整命令，如 `LA30B30E`、`VA0.3B0.3E`。
+- SPI1 为 20 MHz，GPIO 输出速度 Medium；角度反馈目标周期 5 ms（200 Hz），CAN 控制周期为 5 ms。
+- 电脑测试程序默认每 5 ms 重发速度命令，`--interval 0.1` 可改回 100 ms；500 ms 未收到有效命令时停止速度目标推进并保持位置。
+- W5500 RX/TX 各 16 KiB，UDP 驱动支持 512 字节数据包；电机命令当前仍为 A/B 两轴，12 轴协议及 CAN 分组需另行扩展。
+
+在工程根目录运行电脑测试程序：
+
+```bash
+python3 tools/motor_udp.py --command LA10B10E
+python3 tools/motor_udp.py --command VA0.3B0.3E --duration 1
+```
+
+收到有效命令且电机启动完成后，按 5 ms 目标周期向命令源 IP 和源端口返回实际输出轴角度：
 
 ```text
 M1=+12.345deg,M2=+23.456deg
 ```
 
-`M1`、`M2` 分别对应 CAN 节点 ID 1、2。未收到反馈，或反馈超过 50 ms
-没有更新时，对应位置显示 `NA`，例如 `M1=NA,M2=+23.456deg`。
-启动重试期间也会处理并发送角度反馈。
-
-反馈帧 Byte0~1 的 16 位位置值先解码成电机角度，再除以外接减速比并乘方向系数，
-得到外部输出轴角度。CAN 位置映射仍使用 `MOTOR_THETA_MIN/MAX`
-（当前为 -12.5～12.5 rad），需要与电机保存的 CAN COM Theta MIN/MAX 一致。
+`M1`、`M2` 对应 CAN 节点 ID 1、2。未收到反馈或反馈超过 50 ms 未更新时显示 `NA`。
+角度依据反馈帧 Byte0~1 的 16 位位置值解码，再换算减速比和方向。
+CAN 位置映射仍为 -12.5～12.5 rad，须与电机保存的参数一致。
 
 ## 外接减速比与位置命令
 
@@ -108,11 +125,11 @@ B（2 号）电机没有额外减速，方向保持不变。在 `Core/Src/main.c
 `MOTOR1_GEAR_RATIO=3.0f`、`MOTOR1_DIRECTION=-1.0f`，
 `MOTOR2_GEAR_RATIO=1.0f`、`MOTOR2_DIRECTION=1.0f`。
 
-串口角度反馈和 `L` 位置命令统一使用**外部输出轴角度**：
+UDP 角度反馈和 `L` 位置命令统一使用**外部输出轴角度**：
 
 | 项目 | 1 号电机 | 2 号电机 |
 | --- | --- | --- |
-| 串口显示 | −电机角度 ÷ 3 | 电机角度 |
+| UDP 显示 | −电机角度 ÷ 3 | 电机角度 |
 | 输出轴目标 30° | 电机目标 −90° | 电机目标 30° |
 | 输出轴限位 | 0～45°，对应电机 −135～0° | 0～45° |
 
@@ -124,5 +141,5 @@ B（2 号）电机没有额外减速，方向保持不变。在 `Core/Src/main.c
 例如 `VA1B1E` 表示两个输出轴均以 1 rad/s 运动，对应 A 电机 −3 rad/s、B 电机 +1 rad/s，
 仍受输出轴 0～45° 限位约束。
 
-启动和错误日志默认关闭；需要诊断时，可将 `Core/Inc/main.h` 中的
+USART1 仅保留可选启动/错误诊断，默认关闭；需要诊断时，可将 `Core/Inc/main.h` 中的
 `MOTOR_UART_DIAGNOSTICS_ENABLED` 改为 `1` 后重新编译。

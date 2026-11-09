@@ -1,7 +1,3 @@
-//git add .
-//git commit -m "修改说明"
-//git push origin main
-
 /* USER CODE BEGIN Header */
 /**
   ******************************************************************************
@@ -23,6 +19,7 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "fdcan.h"
+#include "spi.h"
 #include "usart.h"
 #include "gpio.h"
 
@@ -31,10 +28,16 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
+#include "w5500_udp.h"
+#include "motor_network_config.h"
+#if DOGH7_UDP_ECHO_DEMO
+#include "udp_echo_demo.h"
+#endif
 
 /*
  * 工程功能概览：
- * 1. USART1 接收形如 LA30B30E、VA1B-1E 的双输出轴控制命令；
+ * 1. W5500 UDP 接收形如 LA30B30E、VA1B-1E 的双输出轴控制命令；
  * 2. 主循环以 5 ms 周期生成 Motorevo MIT 控制量；
  * 3. 两台电机的控制量放入同一个 ID=0x20、DLC=64 的 CAN FD 广播帧；
  * 4. 接收电机反馈，用于角度限位、故障诊断和 CAN 超时恢复。
@@ -85,9 +88,9 @@
 /*
  * MIT（力位混合）模式控制参数。
  * 启动时会把电机参数 Control Mode（索引 11）临时设置为 2，但不会写入 Flash。
- * 目标角度、反馈角度及串口速度均以外部输出轴为准，零位沿用电机机械零位。
+ * 目标角度、反馈角度及 UDP 速度均以外部输出轴为准，零位沿用电机机械零位。
  */
-#define MOTOR_INITIAL_POSITION_DEG   (0.0f) /* 未收到串口命令时的初始目标角度 */
+#define MOTOR_INITIAL_POSITION_DEG   (0.0f) /* 未收到 UDP 命令时的初始目标角度 */
 #define MOTOR_DEG_TO_RAD             (0.01745329251994329577f)
 #define MOTOR_RAD_TO_DEG             (57.295779513082320876f)
 #define MOTOR_POSITION_LIMIT_MIN_RAD (0.0f) /* 外部输出轴的软件位置下限 */
@@ -118,16 +121,16 @@
 #define MOTOR_CONTROL_PERIOD_MS         ( 5U)   /* 控制帧固定发送周期 */
 #define MOTOR_CONTROL_DT_MAX_MS         (20U)   /* 调度延迟时轨迹积分的最大步长 */
 #define MOTOR_FEEDBACK_FRESH_MS         (50U)   /* 角度显示和故障恢复只使用近期反馈 */
-#define MOTOR_FEEDBACK_REPORT_PERIOD_MS (100U)  /* UART 双电机角度报告周期 */
+#define MOTOR_FEEDBACK_REPORT_PERIOD_MS MOTOR_NET_FEEDBACK_PERIOD_MS
 #define MOTOR_RECOVERY_ENABLE_DELAY_MS  (10U)   /* 清错后非阻塞等待再使能 */
 #define MOTOR_BUS_OFF_RETRY_MS          (20U)
 
 /*
- * 串口控制协议：
+ * UDP 控制协议：
  * L A<输出轴 1 角度>B<输出轴 2 角度>E：位置模式，单位度，例如 LA30B30E；
  * V A<输出轴 1 速度>B<输出轴 2 速度>E：速度模式，单位 rad/s，例如 VA1B-1E。
  */
-#define UART_COMMAND_BUFFER_SIZE       (24U)
+#define MOTOR_COMMAND_BUFFER_SIZE       (24U)
 
 /* USER CODE END PD */
 
@@ -155,26 +158,26 @@ typedef struct
 
 typedef enum
 {
-  UART_COMMAND_MODE_NONE = 0U,     /* 尚未收到有效命令 */
-  UART_COMMAND_MODE_POSITION = 1U, /* L 命令，输入单位为度 */
-  UART_COMMAND_MODE_VELOCITY = 2U  /* V 命令，输入单位为 rad/s */
-} UartCommandMode_t;
+  MOTOR_COMMAND_MODE_NONE = 0U,     /* 尚未收到有效命令 */
+  MOTOR_COMMAND_MODE_POSITION = 1U, /* L 命令，输入单位为度 */
+  MOTOR_COMMAND_MODE_VELOCITY = 2U  /* V 命令，输入单位为 rad/s */
+} MotorCommandMode_t;
 
-/* uart_last_parse_result 使用这些值，便于在调试器中判断命令失败原因。 */
+/* network_last_parse_result 使用这些值，供调试器查看。 */
 typedef enum
 {
-  UART_PARSE_NOT_RUN = 0U,       /* 尚未执行过完整命令解析 */
-  UART_PARSE_OK = 1U,            /* 命令合法且已更新电机目标 */
-  UART_PARSE_ERROR_FORMAT = 2U,  /* 缺少 L/V、A、B 等协议标记 */
-  UART_PARSE_ERROR_NUMBER = 3U,  /* 数值为空或包含非法字符 */
-  UART_PARSE_ERROR_RANGE = 4U    /* 数值超出电机通信映射范围 */
-} UartParseResult_t;
+  MOTOR_PARSE_NOT_RUN = 0U,       /* 尚未执行过完整命令解析 */
+  MOTOR_PARSE_OK = 1U,            /* 命令合法且已更新电机目标 */
+  MOTOR_PARSE_ERROR_FORMAT = 2U,  /* 缺少 L/V、A、B 等协议标记 */
+  MOTOR_PARSE_ERROR_NUMBER = 3U,  /* 数值为空或包含非法字符 */
+  MOTOR_PARSE_ERROR_RANGE = 4U    /* 数值超出电机通信映射范围 */
+} MotorParseResult_t;
 
 typedef struct
 {
-  UartCommandMode_t mode;           /* 本条命令选择的位置/速度模式 */
+  MotorCommandMode_t mode;           /* 本条命令选择的位置/速度模式 */
   float motor_values[MOTOR_COUNT];  /* 按 motor_states 顺序保存目标值 */
-} UartMotorCommand_t;
+} MotorCommand_t;
 
 /* 当前电机使用的通信映射范围。 */
 static const MotorevoRange_t motor1_range =
@@ -222,8 +225,8 @@ typedef struct
   volatile uint32_t control_tx_count;
   volatile float target_position_deg;    /* 外部输出轴目标角度，供 Watch 查看 */
   volatile float target_position_rad;    /* 外部输出轴目标角度，单位 rad */
-  volatile float velocity_command_rad_s; /* 最近一次 V 命令的输出轴速度 */
-  volatile uint8_t serial_velocity_mode; /* 0=位置模式，非 0=速度模式 */
+  volatile float velocity_command_rad_s; /* 最近一次 UDP V 命令的输出轴速度 */
+  volatile uint8_t velocity_mode; /* 0=位置模式，非 0=速度模式 */
   float command_position_rad;            /* 速度斜坡后的输出轴角度；封包时换算倍率和方向 */
   uint32_t next_enable_retry_tick;       /* CAN 超时故障允许再次清错的时刻 */
   uint32_t recovery_enable_tick;         /* 清错后允许重新使能的时刻 */
@@ -263,37 +266,25 @@ static volatile uint8_t motor_startup_complete;             /* 1=已进入正常
 static const char *motor_startup_stage = "INIT";
 static uint8_t motor_startup_id;
 
-/* USART1 中断只负责拼帧；完整命令由主循环解析。 */
-static uint8_t uart_rx_byte;
-static uint8_t uart_command_buffer[UART_COMMAND_BUFFER_SIZE];
-static volatile uint8_t uart_command_length;
-static volatile uint8_t uart_command_receiving;
-/* pending 缓冲区隔离中断和主循环，避免在 UART 中断内做浮点解析。 */
-static uint8_t uart_pending_buffer[UART_COMMAND_BUFFER_SIZE];
-static volatile uint8_t uart_pending_length;
-static volatile uint8_t uart_command_pending;
-static volatile uint32_t uart_valid_command_count;    /* 成功应用的命令数 */
-static volatile uint32_t uart_invalid_command_count;  /* 解析失败或过长的命令数 */
-static volatile uint32_t uart_receive_error_count;    /* HAL 报告的 UART 错误数 */
-static volatile uint32_t uart_received_byte_count;    /* UART 中断实际收到的字节数 */
-static volatile uint32_t uart_completed_frame_count;  /* 收到 E 结束符的完整帧数 */
-static volatile uint32_t uart_dropped_frame_count;    /* 主循环繁忙导致的新帧丢弃数 */
-static volatile uint32_t uart_frame_overflow_count;   /* 超过 24 字节的帧数 */
-static volatile uint8_t uart_last_parse_result = UART_PARSE_NOT_RUN;
-static volatile uint8_t uart_last_command_mode = UART_COMMAND_MODE_NONE;
-static volatile uint8_t uart_last_received_byte;      /* 最近收到的原始 ASCII 字节 */
-static volatile float uart_last_motor1_value;         /* 最近成功解析的电机 1 目标 */
-static volatile float uart_last_motor2_value;         /* 最近成功解析的电机 2 目标 */
+/* 一个 UDP 数据包携带一条命令，主循环校验后同时更新两台电机。 */
+static volatile uint32_t network_valid_command_count;
+static volatile uint32_t network_invalid_command_count;
+static volatile uint32_t network_startup_drop_count;
+static volatile uint32_t network_velocity_timeout_count;
+static volatile uint8_t network_last_parse_result = MOTOR_PARSE_NOT_RUN;
+static volatile uint8_t network_last_command_mode = MOTOR_COMMAND_MODE_NONE;
+static volatile float network_last_motor1_value;
+static volatile float network_last_motor2_value;
+static W5500_Endpoint_t network_peer;
+static uint8_t network_peer_valid;
+static uint32_t network_last_command_tick;
+static uint8_t network_feedback_tx_buffer[W5500_UDP_MAX_PAYLOAD];
+static volatile uint32_t network_feedback_tx_count;
+static volatile uint32_t network_feedback_tx_skipped_count;
+static volatile uint32_t network_feedback_tx_error_count;
+static uint32_t network_next_feedback_report_tick;
 
-/* UART 反馈输出使用独立发送缓冲区，与接收中断并行工作。 */
-static uint8_t uart_feedback_tx_buffer[96U];
-static volatile uint8_t uart_feedback_tx_busy;
-static volatile uint32_t uart_feedback_tx_count;
-static volatile uint32_t uart_feedback_tx_busy_count;
-static volatile uint32_t uart_feedback_tx_error_count;
-static uint32_t uart_next_feedback_report_tick;
-
-/* 串口命令实时更新两个电机的目标变量，控制调度器每 5 ms 读取一次。 */
+/* 控制调度器每 5 ms 读取一次输出轴目标。 */
 static uint32_t motor_last_position_update_tick;
 
 /* USER CODE END PV */
@@ -341,11 +332,11 @@ static void Motorevo_RunMotorControl(MotorState_t *motor,
 static void Motorevo_ServiceFaultRecovery(uint32_t now);
 static void Motorevo_ServiceFdcan(uint32_t now);
 static HAL_StatusTypeDef Motorevo_RestartFdcan(void);
-static void Motorevo_ServiceFeedbackUart(uint32_t now);
+static void Motorevo_ServiceFeedbackNetwork(uint32_t now);
 static int Motorevo_FormatSignedMilli(char *buffer, size_t buffer_size,
                                       float value);
 
-/* UART 文本协议的数值解析、整帧解析和中断拼帧函数。 */
+/* UDP 文本命令解析及网络服务。 */
 static uint8_t Motorevo_ParseNumber(const uint8_t *text,
                                      uint8_t length,
                                      float *value);
@@ -353,12 +344,15 @@ static uint8_t Motorevo_ParseNumber(const uint8_t *text,
  * 解析不含结束符 E 的完整命令。
  * 函数只读取输入并填写 command_out，不直接修改电机状态，便于独立测试。
  */
-static UartParseResult_t Motorevo_ParseUartCommand(
+static MotorParseResult_t Motorevo_ParseCommand(
     const uint8_t *command_buffer,
     uint8_t command_length,
-    UartMotorCommand_t *command_out);
-static void Motorevo_ServiceUartCommand(void);
-static void Motorevo_ProcessUartByte(uint8_t byte);
+    MotorCommand_t *command_out);
+static void Motorevo_ServiceNetwork(uint32_t now);
+static void Motorevo_StopNetworkVelocity(void);
+static uint8_t Motorevo_ProcessUdpCommand(const uint8_t *data, uint16_t length,
+                                           const W5500_Endpoint_t *source,
+                                           uint32_t now);
 
 /* USER CODE END PFP */
 
@@ -388,6 +382,11 @@ int main(void)
 
   /* USER CODE BEGIN Init */
 
+#if defined(DEBUG)
+  /* Keep SWD accessible while the main loop sleeps between SysTick interrupts. */
+  HAL_DBGMCU_EnableDBGSleepMode();
+#endif
+
   /* USER CODE END Init */
 
   /* Configure the system clock */
@@ -401,13 +400,21 @@ int main(void)
   MX_GPIO_Init();
   MX_USART1_UART_Init();
   MX_FDCAN1_Init();
+  MX_SPI1_Init();
   /* USER CODE BEGIN 2 */
 
-  /* 启动 USART1 单字节中断接收，后续在接收完成回调中持续重新挂载。 */
-  if (HAL_UART_Receive_IT(&huart1, &uart_rx_byte, 1U) != HAL_OK)
+  /* W5500 硬件复位及 socket 初始化由主循环状态机推进。 */
+  W5500_UDP_Init(HAL_GetTick());
+
+#if DOGH7_UDP_ECHO_DEMO
+  /* Echo 固件不进入下方电机启动流程，也不发送 CAN 控制或角度报告。 */
+  UdpEcho_Init();
+  for (;;)
   {
-    Error_Handler();
+    UdpEcho_Service(HAL_GetTick());
+    __WFI();
   }
+#endif
 
   /* 配置电机反馈帧接收过滤器，然后启动 FDCAN 外设。 */
   Motorevo_ConfigRxFilter();
@@ -416,7 +423,7 @@ int main(void)
     Error_Handler();
   }
 
-  /* 启动失败时保持串口可用，重试通信；未确认两台电机的模式前不使能。 */
+  /* 启动失败时继续处理网络，重试通信；未确认两台电机的模式前不使能。 */
   Motorevo_ReportStartup("CAN_STARTED", 0U, HAL_OK);
   Motorevo_DelayWithFeedback(MOTOR_STARTUP_SETTLE_MS);
   for (;;)
@@ -457,12 +464,13 @@ int main(void)
   {
     uint32_t now = HAL_GetTick();
 
-    /* 高频非阻塞服务：应用串口目标、读取反馈、维护 CAN 和故障状态。 */
-    Motorevo_ServiceUartCommand();
+    /* 网络只做有界 SPI 传输，不等待 ARP 或发送完成。 */
+    Motorevo_ServiceNetwork(now);
     Motorevo_DrainRxFifo();
-    Motorevo_ServiceFeedbackUart(HAL_GetTick());
+    now = HAL_GetTick();
     Motorevo_ServiceFdcan(now);
     Motorevo_ServiceFaultRecovery(now);
+    now = HAL_GetTick();
 
     if ((int32_t)(now - motor_next_control_tick) >= 0)
     {
@@ -478,7 +486,11 @@ int main(void)
       }
     }
 
-    HAL_Delay(1);
+    /* 先完成到期的 CAN 控制，再发送最新角度反馈。 */
+    Motorevo_ServiceFeedbackNetwork(HAL_GetTick());
+
+    /* SysTick 每 1 ms 唤醒，避免 HAL_Delay(1) 额外占用调度时间。 */
+    __WFI();
 
     /* USER CODE END WHILE */
 
@@ -548,7 +560,7 @@ void SystemClock_Config(void)
 
 /* USER CODE BEGIN 4 */
 
-/* 只在启动阶段用阻塞串口输出；正常控制循环仍使用原来的中断发送。 */
+/* 可选的启动诊断；正常控制和角度反馈使用 UDP。 */
 static void Motorevo_ReportStartup(const char *stage, uint8_t motor_id,
                                    HAL_StatusTypeDef status)
 {
@@ -820,7 +832,8 @@ static HAL_StatusTypeDef Motorevo_SetControlModeMit(uint8_t motor_id)
       }
     }
 
-    Motorevo_ServiceFeedbackUart(HAL_GetTick());
+    Motorevo_ServiceNetwork(HAL_GetTick());
+    Motorevo_ServiceFeedbackNetwork(HAL_GetTick());
     HAL_Delay(1);
   }
 
@@ -996,7 +1009,8 @@ static void Motorevo_DelayWithFeedback(uint32_t delay_ms)
   while ((uint32_t)(HAL_GetTick() - start) < delay_ms)
   {
     Motorevo_DrainRxFifo();
-    Motorevo_ServiceFeedbackUart(HAL_GetTick());
+    Motorevo_ServiceNetwork(HAL_GetTick());
+    Motorevo_ServiceFeedbackNetwork(HAL_GetTick());
     HAL_Delay(1U);
   }
 }
@@ -1031,20 +1045,18 @@ static int Motorevo_FormatSignedMilli(char *buffer,
                   (long)(magnitude % 1000U));
 }
 
-static void Motorevo_ServiceFeedbackUart(uint32_t now)
+static void Motorevo_ServiceFeedbackNetwork(uint32_t now)
 {
   size_t buffer_offset = 0U;
 
-  if ((int32_t)(now - uart_next_feedback_report_tick) < 0)
+  if ((int32_t)(now - network_next_feedback_report_tick) < 0)
   {
     return;
   }
-  uart_next_feedback_report_tick = now + MOTOR_FEEDBACK_REPORT_PERIOD_MS;
+  network_next_feedback_report_tick = now + MOTOR_FEEDBACK_REPORT_PERIOD_MS;
 
-  /* 发送上一帧尚未完成时跳过本次报告，避免阻塞控制任务。 */
-  if (uart_feedback_tx_busy != 0U)
+  if ((network_peer_valid == 0U) || !W5500_UDP_IsReady())
   {
-    uart_feedback_tx_busy_count++;
     return;
   }
 
@@ -1057,39 +1069,41 @@ static void Motorevo_ServiceFeedbackUart(uint32_t now)
     uint8_t fresh = (motor->feedback_seen != 0U) &&
         ((uint32_t)(now - motor->last_feedback_tick) <= MOTOR_FEEDBACK_FRESH_MS);
 
-    /* 不把未收到或已过期的位置当成 0 度，也不重复发送旧角度。 */
+    /* 未收到或已过期的位置显示 NA；新鲜角度按当前快照报告。 */
     if (fresh != 0U)
     {
       int angle_length = Motorevo_FormatSignedMilli(
           angle_text, sizeof(angle_text), motor->feedback_position_rad * MOTOR_RAD_TO_DEG);
       if ((angle_length < 0) || ((size_t)angle_length >= sizeof(angle_text)))
       {
-        uart_feedback_tx_error_count++;
+        network_feedback_tx_error_count++;
         return;
       }
     }
 
     int line_length = snprintf(
-        (char *)&uart_feedback_tx_buffer[buffer_offset],
-        sizeof(uart_feedback_tx_buffer) - buffer_offset,
+        (char *)&network_feedback_tx_buffer[buffer_offset],
+        sizeof(network_feedback_tx_buffer) - buffer_offset,
         "M%u=%s%s%s",
         (unsigned)motor->id, angle_text, (fresh != 0U) ? "deg" : "",
         (motor_index + 1U < MOTOR_COUNT) ? "," : "\r\n");
     if ((line_length < 0) ||
-        ((size_t)line_length >= sizeof(uart_feedback_tx_buffer) - buffer_offset))
+        ((size_t)line_length >= sizeof(network_feedback_tx_buffer) - buffer_offset))
     {
-      uart_feedback_tx_error_count++;
+      network_feedback_tx_error_count++;
       return;
     }
     buffer_offset += (size_t)line_length;
   }
 
-  uart_feedback_tx_busy = 1U;
-  if (HAL_UART_Transmit_IT(&huart1, uart_feedback_tx_buffer,
-                           (uint16_t)buffer_offset) != HAL_OK)
+  if (W5500_UDP_Send(network_feedback_tx_buffer, (uint16_t)buffer_offset,
+                      &network_peer, now))
   {
-    uart_feedback_tx_busy = 0U;
-    uart_feedback_tx_error_count++;
+    network_feedback_tx_count++;
+  }
+  else
+  {
+    network_feedback_tx_skipped_count++;
   }
 }
 
@@ -1113,14 +1127,14 @@ static void Motorevo_RunMotorControl(MotorState_t *motor,
 {
   /*
    * 该函数只计算一台电机的 8 字节 MIT 数据：
-   * 速度模式先积分为位置目标，位置模式直接采用串口目标；随后通过
+   * 速度模式先积分为位置目标，位置模式直接采用 UDP 目标；随后通过
    * 速度斜坡限制相邻控制周期的角度变化，最后执行安全角度钳位。
    */
   float velocity_ref_rad_s = 0.0f;
   float velocity_limit_rad_s = MOTOR_VELOCITY_LIMIT_RAD_S / motor->gear_ratio;
   float min_position_rad = MOTOR_POSITION_LIMIT_MIN_RAD;
   float max_position_rad = MOTOR_POSITION_LIMIT_MAX_RAD;
-  uint8_t velocity_mode = motor->serial_velocity_mode;
+  uint8_t velocity_mode = motor->velocity_mode;
   float requested_velocity_rad_s = motor->velocity_command_rad_s;
 
   /* 使用近期反馈阻止速度命令继续向机械角度边界外推进。 */
@@ -1458,14 +1472,14 @@ static uint8_t Motorevo_ParseNumber(const uint8_t *text,
  * 解析不含结束符 E 的完整命令。
  * 函数只读取输入并填写 command_out，不直接修改电机状态，便于独立测试。
  */
-static UartParseResult_t Motorevo_ParseUartCommand(
+static MotorParseResult_t Motorevo_ParseCommand(
     const uint8_t *command_buffer,
     uint8_t command_length,
-    UartMotorCommand_t *command_out)
+    MotorCommand_t *command_out)
 {
   uint8_t motor_b_marker_index = 0U;
   float requested_values[MOTOR_COUNT];
-  UartCommandMode_t command_mode;
+  MotorCommandMode_t command_mode;
 
   if ((command_buffer == NULL) || (command_out == NULL) ||
       (command_length < 5U) ||
@@ -1473,12 +1487,12 @@ static UartParseResult_t Motorevo_ParseUartCommand(
        (command_buffer[0] != (uint8_t)'V')) ||
       (command_buffer[1] != (uint8_t)'A'))
   {
-    return UART_PARSE_ERROR_FORMAT;
+    return MOTOR_PARSE_ERROR_FORMAT;
   }
 
   command_mode = (command_buffer[0] == (uint8_t)'L')
-                     ? UART_COMMAND_MODE_POSITION
-                     : UART_COMMAND_MODE_VELOCITY;
+                     ? MOTOR_COMMAND_MODE_POSITION
+                     : MOTOR_COMMAND_MODE_VELOCITY;
 
   /* B 将电机 1 和电机 2 的数值字段分开。 */
   for (uint8_t character_index = 2U;
@@ -1495,7 +1509,7 @@ static UartParseResult_t Motorevo_ParseUartCommand(
   if ((motor_b_marker_index <= 2U) ||
       (motor_b_marker_index + 1U >= command_length))
   {
-    return UART_PARSE_ERROR_FORMAT;
+    return MOTOR_PARSE_ERROR_FORMAT;
   }
 
   if (!Motorevo_ParseNumber(&command_buffer[2],
@@ -1505,7 +1519,7 @@ static UartParseResult_t Motorevo_ParseUartCommand(
                             (uint8_t)(command_length - motor_b_marker_index - 1U),
                             &requested_values[1]))
   {
-    return UART_PARSE_ERROR_NUMBER;
+    return MOTOR_PARSE_ERROR_NUMBER;
   }
 
   for (uint8_t motor_index = 0U;
@@ -1515,15 +1529,15 @@ static UartParseResult_t Motorevo_ParseUartCommand(
     float value = requested_values[motor_index];
     const MotorState_t *motor = &motor_states[motor_index];
 
-    if (command_mode == UART_COMMAND_MODE_POSITION)
+    if (command_mode == MOTOR_COMMAND_MODE_POSITION)
     {
-      /* 串口输入为输出轴角度，先换算到电机侧检查通信映射范围。 */
+      /* UDP 输入为输出轴角度，先换算到电机侧检查通信映射范围。 */
       float motor_position_rad =
           value * MOTOR_DEG_TO_RAD * motor->gear_ratio * motor->direction;
       if ((motor_position_rad < motor->range->theta_min) ||
           (motor_position_rad > motor->range->theta_max))
       {
-        return UART_PARSE_ERROR_RANGE;
+        return MOTOR_PARSE_ERROR_RANGE;
       }
 
       /* 保持 L 命令的单位为度，软件边界以 rad 为准。 */
@@ -1540,7 +1554,7 @@ static UartParseResult_t Motorevo_ParseUartCommand(
       if ((motor_velocity_rad_s < motor->range->velocity_min) ||
           (motor_velocity_rad_s > motor->range->velocity_max))
       {
-        return UART_PARSE_ERROR_RANGE;
+        return MOTOR_PARSE_ERROR_RANGE;
       }
 
       requested_values[motor_index] =
@@ -1553,210 +1567,126 @@ static UartParseResult_t Motorevo_ParseUartCommand(
   command_out->mode = command_mode;
   command_out->motor_values[0] = requested_values[0];
   command_out->motor_values[1] = requested_values[1];
-  return UART_PARSE_OK;
+  return MOTOR_PARSE_OK;
 }
 
-static void Motorevo_ServiceUartCommand(void)
+/* 网络失联时停止积分，保留最后的合法参考位置；该动作不是驱动失能。 */
+static void Motorevo_StopNetworkVelocity(void)
 {
-  uint8_t command_buffer[UART_COMMAND_BUFFER_SIZE];
-  uint8_t command_length;
-  uint32_t interrupt_mask;
-  UartMotorCommand_t command;
-  UartParseResult_t parse_result;
-
-  /* 接收回调重新挂载失败时，主循环重试；正常接收期间不改动接收状态。 */
-  if (huart1.RxState == HAL_UART_STATE_READY)
+  for (uint8_t index = 0U; index < MOTOR_COUNT; index++)
   {
-    interrupt_mask = __get_PRIMASK();
-    __disable_irq();
-    if ((huart1.RxState == HAL_UART_STATE_READY) &&
-        (HAL_UART_Receive_IT(&huart1, &uart_rx_byte, 1U) != HAL_OK))
+    MotorState_t *motor = &motor_states[index];
+    if (motor->velocity_mode != 0U)
     {
-      uart_receive_error_count++;
-    }
-    if (interrupt_mask == 0U)
-    {
-      __enable_irq();
-    }
-  }
-
-  if (!uart_command_pending)
-  {
-    return;
-  }
-
-  /*
-   * pending 缓冲区由 UART 中断写入。复制期间短暂关中断，防止主循环读到
-   * 一半旧数据、一半新数据；复制完成后才进行耗时的浮点解析。
-   */
-  interrupt_mask = __get_PRIMASK();
-  __disable_irq();
-
-  if (!uart_command_pending)
-  {
-    if (interrupt_mask == 0U)
-    {
-      __enable_irq();
-    }
-    return;
-  }
-
-  command_length = uart_pending_length;
-  for (uint8_t index = 0U; index < command_length; index++)
-  {
-    command_buffer[index] = uart_pending_buffer[index];
-  }
-  uart_command_pending = 0U;
-
-  if (interrupt_mask == 0U)
-  {
-    __enable_irq();
-  }
-
-  parse_result = Motorevo_ParseUartCommand(command_buffer,
-                                           command_length,
-                                           &command);
-  uart_last_parse_result = (uint8_t)parse_result;
-
-  if (parse_result != UART_PARSE_OK)
-  {
-    uart_last_command_mode = UART_COMMAND_MODE_NONE;
-    uart_invalid_command_count++;
-    return;
-  }
-
-  /* 整条命令全部校验成功后再同时更新两台电机，避免只更新其中一台。 */
-  uart_last_command_mode = (uint8_t)command.mode;
-  uart_last_motor1_value = command.motor_values[0];
-  uart_last_motor2_value = command.motor_values[1];
-
-  for (uint8_t motor_index = 0U;
-       motor_index < MOTOR_COUNT;
-       motor_index++)
-  {
-    MotorState_t *motor = &motor_states[motor_index];
-
-    if (command.mode == UART_COMMAND_MODE_POSITION)
-    {
-      motor->target_position_rad =
-          Motorevo_Clamp(command.motor_values[motor_index] * MOTOR_DEG_TO_RAD,
-                         MOTOR_POSITION_LIMIT_MIN_RAD,
-                         MOTOR_POSITION_LIMIT_MAX_RAD);
+      motor->velocity_command_rad_s = 0.0f;
+      motor->velocity_mode = 0U;
+      motor->target_position_rad = Motorevo_Clamp(motor->command_position_rad,
+          MOTOR_POSITION_LIMIT_MIN_RAD, MOTOR_POSITION_LIMIT_MAX_RAD);
       motor->target_position_deg = motor->target_position_rad * MOTOR_RAD_TO_DEG;
-      motor->serial_velocity_mode = 0U;
+    }
+  }
+}
+
+static uint8_t Motorevo_ProcessUdpCommand(const uint8_t *data, uint16_t length,
+                                           const W5500_Endpoint_t *source,
+                                           uint32_t now)
+{
+  MotorCommand_t command;
+  MotorParseResult_t result = MOTOR_PARSE_ERROR_FORMAT;
+  /* 允许网络调试助手附加 CR/LF，禁止拼接数据包或接受半条命令。 */
+  while ((length != 0U) && ((data[length - 1U] == '\r') ||
+                             (data[length - 1U] == '\n')))
+  {
+    length--;
+  }
+  if ((length >= 2U) && (length <= MOTOR_COMMAND_BUFFER_SIZE + 1U) &&
+      (data[length - 1U] == 'E') && (source->port != 0U))
+  {
+    result = Motorevo_ParseCommand(data, (uint8_t)(length - 1U), &command);
+  }
+  network_last_parse_result = (uint8_t)result;
+  if (result != MOTOR_PARSE_OK)
+  {
+    network_invalid_command_count++;
+    return 0U;
+  }
+  if (motor_startup_complete == 0U)
+  {
+    /* 启动前的命令不积压到电机使能后执行。 */
+    network_startup_drop_count++;
+    return 0U;
+  }
+  for (uint8_t index = 0U; index < MOTOR_COUNT; index++)
+  {
+    MotorState_t *motor = &motor_states[index];
+    if (command.mode == MOTOR_COMMAND_MODE_POSITION)
+    {
+      motor->target_position_rad = command.motor_values[index] * MOTOR_DEG_TO_RAD;
+      motor->target_position_deg = command.motor_values[index];
+      motor->velocity_command_rad_s = 0.0f;
+      motor->velocity_mode = 0U;
     }
     else
     {
-      motor->velocity_command_rad_s = command.motor_values[motor_index];
-      motor->serial_velocity_mode = 1U;
+      motor->velocity_command_rad_s = command.motor_values[index];
+      motor->velocity_mode = 1U;
     }
   }
-
-  uart_valid_command_count++;
+  network_last_command_mode = (uint8_t)command.mode;
+  network_last_motor1_value = command.motor_values[0];
+  network_last_motor2_value = command.motor_values[1];
+  network_peer = *source;
+  network_peer_valid = 1U;
+  network_last_command_tick = now;
+  network_valid_command_count++;
+  return 1U;
 }
 
-/* USART1 字节状态机：L/V 开始一帧，E 结束一帧。 */
-static void Motorevo_ProcessUartByte(uint8_t byte)
+static void Motorevo_ServiceNetwork(uint32_t now)
 {
-  if ((byte == (uint8_t)'L') || (byte == (uint8_t)'V'))
+  uint8_t packet[64];
+  uint16_t length;
+  W5500_Endpoint_t source;
+  W5500_UDP_Poll(now);
+  if (!W5500_UDP_IsReady())
   {
-    /* 新的帧头会丢弃之前尚未完成的命令，便于串口自动重新同步。 */
-    uart_command_length = 0U;
-    uart_command_receiving = 1U;
-    uart_command_buffer[uart_command_length++] = byte;
+    network_peer_valid = 0U;
+    Motorevo_StopNetworkVelocity();
     return;
   }
-
-  if (!uart_command_receiving)
+  /* 有界批量收包；同时限制包数和时间，避免网络突发挤占 CAN 控制。 */
+  uint32_t receive_start = HAL_GetTick();
+  for (uint32_t count = 0U; count < MOTOR_NET_RX_PACKETS_PER_POLL; count++)
   {
-    /* 帧头 L/V 以前的字符（包括终端自动发送的 CR/LF）全部忽略。 */
+    int received = W5500_UDP_Receive(packet, sizeof(packet), &length, &source);
+    if (received == 0)
+    {
+      break;
+    }
+    now = HAL_GetTick();
+    if (received > 0)
+    {
+      (void)Motorevo_ProcessUdpCommand(packet, length, &source, now);
+    }
+    if ((uint32_t)(HAL_GetTick() - receive_start) >= MOTOR_NET_RX_BUDGET_MS)
+    {
+      break;
+    }
+  }
+  now = HAL_GetTick();
+  /* 接收期间发生 SPI 故障时也必须立即停止速度目标推进。 */
+  if (!W5500_UDP_IsReady())
+  {
+    network_peer_valid = 0U;
+    Motorevo_StopNetworkVelocity();
     return;
   }
-
-  if (byte == (uint8_t)'E')
+  if (((motor_states[0].velocity_mode != 0U) ||
+       (motor_states[1].velocity_mode != 0U)) &&
+      ((uint32_t)(now - network_last_command_tick) >= MOTOR_NET_VELOCITY_TIMEOUT_MS))
   {
-    uart_command_receiving = 0U;
-
-    if (!uart_command_pending)
-    {
-      /* 中断只复制原始字符，解析工作留给主循环，缩短中断占用时间。 */
-      for (uint8_t index = 0U; index < uart_command_length; index++)
-      {
-        uart_pending_buffer[index] = uart_command_buffer[index];
-      }
-      uart_pending_length = uart_command_length;
-      __DMB();
-      uart_command_pending = 1U;
-      uart_completed_frame_count++;
-    }
-    else
-    {
-      /* 主循环尚未取走上一帧时保留旧帧，并记录本次丢弃。 */
-      uart_dropped_frame_count++;
-    }
-
-    uart_command_length = 0U;
-    return;
-  }
-
-  if (uart_command_length < UART_COMMAND_BUFFER_SIZE)
-  {
-    uart_command_buffer[uart_command_length++] = byte;
-  }
-  else
-  {
-    /* 命令过长时直接废弃本帧，等待下一个 L/V 重新同步。 */
-    uart_command_receiving = 0U;
-    uart_command_length = 0U;
-    uart_frame_overflow_count++;
-    uart_invalid_command_count++;
-  }
-}
-
-/* USART1 每收到一个字节都会进入此回调，先挂载下一字节再拼帧。 */
-void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
-{
-  if (huart->Instance == USART1)
-  {
-    uint8_t received_byte = uart_rx_byte;
-
-    uart_last_received_byte = received_byte;
-    uart_received_byte_count++;
-
-    if (HAL_UART_Receive_IT(&huart1, &uart_rx_byte, 1U) != HAL_OK)
-    {
-      uart_receive_error_count++;
-    }
-
-    Motorevo_ProcessUartByte(received_byte);
-  }
-}
-
-/* UART 双电机反馈报告发送完成后，允许下一次周期报告启动。 */
-void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
-{
-  if (huart->Instance == USART1)
-  {
-    uart_feedback_tx_busy = 0U;
-    uart_feedback_tx_count++;
-  }
-}
-
-/* 发生串口错误时复位当前半帧；若接收已停止，则重新启动接收中断。 */
-void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
-{
-  if (huart->Instance == USART1)
-  {
-    uart_receive_error_count++;
-    uart_feedback_tx_busy = 0U;
-    uart_feedback_tx_error_count++;
-    uart_command_receiving = 0U;
-    uart_command_length = 0U;
-
-    if (huart->RxState == HAL_UART_STATE_READY)
-    {
-      (void)HAL_UART_Receive_IT(&huart1, &uart_rx_byte, 1U);
-    }
+    Motorevo_StopNetworkVelocity();
+    network_velocity_timeout_count++;
   }
 }
 

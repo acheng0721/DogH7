@@ -17,14 +17,24 @@
             "name": "Debug",
             "inherits": "default",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Debug"
+                "CMAKE_BUILD_TYPE": "Debug",
+                "DOGH7_UDP_ECHO_DEMO": "OFF"
             }
         },
         {
             "name": "Release",
             "inherits": "default",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Release"
+                "CMAKE_BUILD_TYPE": "Release",
+                "DOGH7_UDP_ECHO_DEMO": "OFF"
+            }
+        },
+        {
+            "name": "Echo",
+            "inherits": "default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "DOGH7_UDP_ECHO_DEMO": "ON"
             }
         }
     ],
@@ -36,6 +46,10 @@
         {
             "name": "Release",
             "configurePreset": "Release"
+        },
+        {
+            "name": "Echo",
+            "configurePreset": "Echo"
         },
         {
             "name": "Flash",

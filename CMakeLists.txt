@@ -27,6 +27,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
 # Core project settings
 project(${CMAKE_PROJECT_NAME} LANGUAGES C ASM)
 message("Build type: " ${CMAKE_BUILD_TYPE})
+option(DOGH7_UDP_ECHO_DEMO "Build UDP echo demo without starting motor control" OFF)
 
 # Enable CMake support for ASM and C languages
 enable_language(C ASM)
@@ -44,8 +45,12 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
-    # Add user sources here
+    Core/Src/w5500_udp.c
 )
+if(DOGH7_UDP_ECHO_DEMO)
+    target_sources(${CMAKE_PROJECT_NAME} PRIVATE Core/Src/udp_echo_demo.c)
+    message(STATUS "UDP echo demo enabled: motor startup and control are bypassed")
+endif()
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
@@ -54,7 +59,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
 
 # Add project symbols (macros)
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
-    # Add user defined symbols
+    DOGH7_UDP_ECHO_DEMO=$<BOOL:${DOGH7_UDP_ECHO_DEMO}>
 )
 
 # Remove wrong libob.a library dependency when using cpp files
