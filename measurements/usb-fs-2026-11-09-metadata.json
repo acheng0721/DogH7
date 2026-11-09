@@ -1,0 +1,63 @@
+{
+  "captured_utc": "2026-11-09T12:25:58.497432+00:00",
+  "firmware_preset": "Echo",
+  "elf_sha256": "790a84cba0d730f12e16a09d456168e4c15908a01362a62f08b451ff686d74cc",
+  "board_diagnostics_after_benchmark": {
+    "configure_count": 1,
+    "deconfigure_count": 0,
+    "received_packets": 277639,
+    "received_bytes": 17736192,
+    "transmitted_bytes": 17736192,
+    "backpressure_count": 0,
+    "aborted_bytes": 0,
+    "api_error_count": 0,
+    "max_queued_bytes": 4992,
+    "queued_bytes": 0,
+    "configured": 1
+  },
+  "host_expected_total_bytes": 17736192,
+  "rcc_ahb1lpenr": "0x0e03c023",
+  "reset_tests": [
+    {
+      "iteration": 1,
+      "passed": true,
+      "reset_to_echo_s": 2.7511610059991654,
+      "attempts": [
+        {
+          "device": "/dev/ttyACM0",
+          "returncode": 1,
+          "output": "Traceback (most recent call last):\n  File \"/home/acheng/STM32Code/DogH7/tools/usb_echo.py\", line 41, in main\n    link.exchange(data)\n    ~~~~~~~~~~~~~^^^^^^\n  File \"/home/acheng/STM32Code/DogH7/tools/benchmark_links.py\", line 84, in exchange\n    raise TimeoutError(f\"UART echo {len(received)}/{len(data)} bytes\")\nTimeoutError: UART echo 0/14 bytes\n\nDuring handling of the above exception, another exception occurred:\n\nTraceback (most recent call last):\n  File \"/home/acheng/STM32Code/DogH7/tools/usb_echo.py\", line 71, in <module>\n    main()\n    ~~~~^^\n  File \"/home/acheng/STM32Code/DogH7/tools/usb_echo.py\", line 62, in main\n    link.close()\n    ~~~~~~~~~~^^\n  File \"/home/acheng/STM32Code/DogH7/tools/benchmark_links.py\", line 73, in close\n    termios.tcsetattr(self.fd, termios.TCSANOW, self.previous)\n    ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntermios.error: (5, 'Input/output error')"
+        },
+        {
+          "device": "/dev/ttyACM1",
+          "returncode": 0,
+          "output": "USB echo passed: text and 512 binary bytes are identical"
+        }
+      ]
+    },
+    {
+      "iteration": 2,
+      "passed": true,
+      "reset_to_echo_s": 0.9984093320017564,
+      "attempts": [
+        {
+          "device": "/dev/ttyACM0",
+          "returncode": 0,
+          "output": "USB echo passed: text and 512 binary bytes are identical"
+        }
+      ]
+    },
+    {
+      "iteration": 3,
+      "passed": true,
+      "reset_to_echo_s": 1.002200831000664,
+      "attempts": [
+        {
+          "device": "/dev/ttyACM0",
+          "returncode": 0,
+          "output": "USB echo passed: text and 512 binary bytes are identical"
+        }
+      ]
+    }
+  ]
+}

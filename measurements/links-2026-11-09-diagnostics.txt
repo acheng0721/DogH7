@@ -1,0 +1,28 @@
+Open On-Chip Debugger 0.11.0
+Licensed under GNU GPL v2
+For bug reports, read
+	http://openocd.org/doc/doxygen/bugs.html
+adapter speed: 1000 kHz
+
+Info : STLINK V2J37S7 (API v2) VID:PID 0483:3748
+Info : Target voltage: 3.234574
+Info : Unable to match requested speed 1000 kHz, using 950 kHz
+Info : Unable to match requested speed 1000 kHz, using 950 kHz
+Info : clock speed 950 kHz
+Info : stlink_dap_op_connect(connect)
+Info : SWD DPIDR 0x6ba02477
+Info : stm32h7x.cpu0: hardware has 8 breakpoints, 4 watchpoints
+Info : starting gdb server for stm32h7x.cpu0 on 3333
+Info : Listening on port 3333 for gdb connections
+0x20000210: 22010104 00000001 00000000 00016857 00000000 00016857 00000000 00000000 
+0x20000230: 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 
+
+0x2000045c: 00016857 00016857 00000000 
+
+0x20002470: 0008f780 0008f780 00000000 00000000 00000000 00000000 00000000 00000001 
+
+0x08000000: 20020000 08006ad9 
+
+0x40013008: 10070007 
+
+shutdown command invoked

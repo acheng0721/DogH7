@@ -1,0 +1,15 @@
+{
+  "transport": "usb_cdc_fs",
+  "device": "/dev/ttyACM0",
+  "started_utc": "2026-11-09T12:26:02.233183+00:00",
+  "note": "Host application RTT includes Linux/USB. CDC line coding does not limit USB wire speed.",
+  "latency": [],
+  "throughput": [],
+  "text_echo": {
+    "text": "USB FS reset 2",
+    "bytes": 14,
+    "rtt_ms": 0.164828
+  },
+  "binary_512_echo": "passed",
+  "finished_utc": "2026-11-09T12:26:02.242458+00:00"
+}

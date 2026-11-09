@@ -57,14 +57,10 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
-#define W5500_CS_Pin GPIO_PIN_0
-#define W5500_CS_GPIO_Port GPIOB
-#define W5500_RST_Pin GPIO_PIN_1
-#define W5500_RST_GPIO_Port GPIOB
 
 /* USER CODE BEGIN Private defines */
 
-/* USART1 仅保留可选诊断；电机控制及角度反馈通过 W5500 UDP。 */
+/* 电机固件的 USART1 启动/错误诊断开关；不影响 Echo 固件回显。 */
 #define MOTOR_UART_DIAGNOSTICS_ENABLED 0
 
 /* USER CODE END Private defines */

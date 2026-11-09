@@ -2,11 +2,35 @@
     "configurations": [
         {
             "name": "STM32 Linux",
-            "compileCommands": "${workspaceFolder}/build/Debug/compile_commands.json",
+            "compileCommands": "${workspaceFolder}/build/Echo/compile_commands.json",
+            "compilerPath": "${env:HOME}/.local/share/dogh7-tools/bin/arm-none-eabi-gcc",
+            "compilerArgs": [
+                "-mcpu=cortex-m7",
+                "-mthumb",
+                "-mfpu=fpv5-d16",
+                "-mfloat-abi=hard"
+            ],
+            "includePath": [
+                "${workspaceFolder}/Core/Inc",
+                "${workspaceFolder}/USB_DEVICE/App",
+                "${workspaceFolder}/USB_DEVICE/Target",
+                "${workspaceFolder}/Drivers/STM32H7xx_HAL_Driver/Inc",
+                "${workspaceFolder}/Drivers/STM32H7xx_HAL_Driver/Inc/Legacy",
+                "${workspaceFolder}/Drivers/CMSIS/Device/ST/STM32H7xx/Include",
+                "${workspaceFolder}/Drivers/CMSIS/Include",
+                "${workspaceFolder}/Middlewares/ST/STM32_USB_Device_Library/Core/Inc",
+                "${workspaceFolder}/Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc"
+            ],
+            "defines": [
+                "USE_PWR_LDO_SUPPLY",
+                "USE_HAL_DRIVER",
+                "STM32H743xx",
+                "DEBUG",
+                "DOGH7_ECHO_DEMO=1"
+            ],
             "intelliSenseMode": "linux-gcc-arm",
-            "cStandard": "c11",
-            "cppStandard": "gnu++14",
-            "configurationProvider": "ms-vscode.cmake-tools"
+            "cStandard": "gnu11",
+            "cppStandard": "gnu++14"
         }
     ],
     "version": 4

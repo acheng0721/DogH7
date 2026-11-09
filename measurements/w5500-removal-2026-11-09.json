@@ -1,0 +1,36 @@
+{
+  "change": "W5500 / SPI1 removed; USB CDC and USART1 echo retained",
+  "firmware_preset": "Echo",
+  "elf_sha256": "0cb9cd8a07968e6fa4e430bd9c0631bafc95ecaccdd61446d094ad87102a5591",
+  "ioc_sha256": "a43cf55a0e8ff17287109c7d1e5682841e639b63fd50e1a632e0ccd438714a91",
+  "released_pins": [
+    "PA5",
+    "PA6",
+    "PA7",
+    "PB0",
+    "PB1"
+  ],
+  "retained_pins": {
+    "USB_FS": [
+      "PA11",
+      "PA12"
+    ],
+    "USART1": [
+      "PA9",
+      "PA10"
+    ],
+    "FDCAN1": [
+      "PD0",
+      "PD1"
+    ]
+  },
+  "builds_passed": [
+    "Echo",
+    "Debug",
+    "Release"
+  ],
+  "cubemx_regeneration_checked": true,
+  "usb_physical_test": "usb-without-w5500-2026-11-09.json",
+  "serial_physical_retest": false,
+  "serial_note": "No physical USB-to-UART adapter was enumerated during this removal check."
+}

@@ -1,0 +1,223 @@
+{
+  "started_utc": "2026-11-09T10:29:35.787890+00:00",
+  "host": "Linux-6.8.0-138-generic-x86_64-with-glibc2.35",
+  "config": {
+    "serial": "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0",
+    "baud": 115200,
+    "bind": "192.168.10.100",
+    "ip": "192.168.10.50",
+    "port": 5000,
+    "interface": "eno1",
+    "serial_samples": 200,
+    "udp_samples": 1000,
+    "seconds": 8,
+    "udp_seconds": 5,
+    "paced_rates": [
+      200,
+      500,
+      1000,
+      1500,
+      200
+    ],
+    "paced_seconds": 10.0,
+    "only_paced": true,
+    "output": "measurements/udp-paced-2026-11-09.json"
+  },
+  "carrier_before": {
+    "carrier": "1",
+    "carrier_changes": "1216",
+    "speed": "100",
+    "duplex": "full"
+  },
+  "latency": [],
+  "throughput": [],
+  "paced": [
+    {
+      "transport": "udp",
+      "mode": "fixed_rate",
+      "payload_bytes": 512,
+      "offered_packets_per_s": 200,
+      "send_duration_s": 10.0,
+      "sent_packets": 2000,
+      "received_packets": 2000,
+      "lost_packets": 0,
+      "corrupt_packets": 0,
+      "duplicate_packets": 0,
+      "rtt": {
+        "samples": 2000,
+        "mean_ms": 1.3100537605387217,
+        "min_ms": 0.8033459998841863,
+        "p50_ms": 1.3012845010962337,
+        "p95_ms": 1.7677690515483846,
+        "p99_ms": 1.8268393310063402,
+        "max_ms": 1.9065880005655345
+      },
+      "host_send_lateness": {
+        "samples": 2000,
+        "mean_ms": 0.08725585418324044,
+        "min_ms": 0.03319100142107345,
+        "p50_ms": 0.08010150122572668,
+        "p95_ms": 0.1302594526350731,
+        "p99_ms": 0.14270644107455155,
+        "max_ms": 0.731364001694601
+      },
+      "receive_packets_per_send_second": 200.0,
+      "verified_bytes": 1024000,
+      "elapsed_s": 9.995942488003493,
+      "bytes_per_s": 102441.56578821267,
+      "kB_per_s": 102.44156578821267,
+      "Mbit_per_s": 0.8195325263057014
+    },
+    {
+      "transport": "udp",
+      "mode": "fixed_rate",
+      "payload_bytes": 512,
+      "offered_packets_per_s": 500,
+      "send_duration_s": 10.0,
+      "sent_packets": 5000,
+      "received_packets": 5000,
+      "lost_packets": 0,
+      "corrupt_packets": 0,
+      "duplicate_packets": 0,
+      "rtt": {
+        "samples": 5000,
+        "mean_ms": 1.2862598769934266,
+        "min_ms": 0.792527000157861,
+        "p50_ms": 1.2826770016545197,
+        "p95_ms": 1.7381169982400024,
+        "p99_ms": 1.7809678194680603,
+        "max_ms": 3.5419039995758794
+      },
+      "host_send_lateness": {
+        "samples": 5000,
+        "mean_ms": 0.06824566751311067,
+        "min_ms": 0.006040998414391652,
+        "p50_ms": 0.06472800123447087,
+        "p95_ms": 0.08267000030173223,
+        "p99_ms": 0.10260228995321086,
+        "max_ms": 1.6354460021830164
+      },
+      "receive_packets_per_send_second": 500.0,
+      "verified_bytes": 2560000,
+      "elapsed_s": 9.99888153199936,
+      "bytes_per_s": 256028.63598365954,
+      "kB_per_s": 256.0286359836595,
+      "Mbit_per_s": 2.0482290878692764
+    },
+    {
+      "transport": "udp",
+      "mode": "fixed_rate",
+      "payload_bytes": 512,
+      "offered_packets_per_s": 1000,
+      "send_duration_s": 10.0,
+      "sent_packets": 10000,
+      "received_packets": 10000,
+      "lost_packets": 0,
+      "corrupt_packets": 0,
+      "duplicate_packets": 0,
+      "rtt": {
+        "samples": 10000,
+        "mean_ms": 1.6824037205016793,
+        "min_ms": 0.793138999142684,
+        "p50_ms": 1.5213404985843226,
+        "p95_ms": 3.1874234478891594,
+        "p99_ms": 3.463071687510819,
+        "max_ms": 4.664395997679094
+      },
+      "host_send_lateness": {
+        "samples": 10000,
+        "mean_ms": 0.066512221780431,
+        "min_ms": 0.0029140028345864266,
+        "p50_ms": 0.06355550067382865,
+        "p95_ms": 0.08367715145141119,
+        "p99_ms": 0.1043053928515292,
+        "max_ms": 2.723728001001291
+      },
+      "receive_packets_per_send_second": 1000.0,
+      "verified_bytes": 5120000,
+      "elapsed_s": 10.00027200200202,
+      "bytes_per_s": 511986.0738762899,
+      "kB_per_s": 511.9860738762899,
+      "Mbit_per_s": 4.095888591010319
+    },
+    {
+      "transport": "udp",
+      "mode": "fixed_rate",
+      "payload_bytes": 512,
+      "offered_packets_per_s": 1500,
+      "send_duration_s": 10.0,
+      "sent_packets": 15000,
+      "received_packets": 10049,
+      "lost_packets": 4951,
+      "corrupt_packets": 0,
+      "duplicate_packets": 0,
+      "rtt": {
+        "samples": 10049,
+        "mean_ms": 30.9597060328594,
+        "min_ms": 1.7424030011170544,
+        "p50_ms": 31.085329999768874,
+        "p95_ms": 31.390204199851723,
+        "p99_ms": 31.417232200619765,
+        "max_ms": 33.75219599911361
+      },
+      "host_send_lateness": {
+        "samples": 15000,
+        "mean_ms": 0.06545698010183211,
+        "min_ms": 0.002185333869419992,
+        "p50_ms": 0.06348650094878394,
+        "p95_ms": 0.08413468312937766,
+        "p99_ms": 0.1097549818223343,
+        "max_ms": 2.5978163321269676
+      },
+      "receive_packets_per_send_second": 1004.9,
+      "verified_bytes": 5145088,
+      "elapsed_s": 11.000078405999375,
+      "bytes_per_s": 467731.9388190816,
+      "kB_per_s": 467.73193881908156,
+      "Mbit_per_s": 3.7418555105526528
+    },
+    {
+      "transport": "udp",
+      "mode": "fixed_rate",
+      "payload_bytes": 512,
+      "offered_packets_per_s": 200,
+      "send_duration_s": 10.0,
+      "sent_packets": 2000,
+      "received_packets": 2000,
+      "lost_packets": 0,
+      "corrupt_packets": 0,
+      "duplicate_packets": 0,
+      "rtt": {
+        "samples": 2000,
+        "mean_ms": 1.3232354334868432,
+        "min_ms": 0.7999029985512607,
+        "p50_ms": 1.3224869999248767,
+        "p95_ms": 1.7713320494294749,
+        "p99_ms": 1.8254493297718,
+        "max_ms": 1.88071600132389
+      },
+      "host_send_lateness": {
+        "samples": 2000,
+        "mean_ms": 0.08801269731884531,
+        "min_ms": 0.020798001060029492,
+        "p50_ms": 0.07921700125734787,
+        "p95_ms": 0.1326047997281421,
+        "p99_ms": 0.15323593201173935,
+        "max_ms": 0.34298000173293985
+      },
+      "receive_packets_per_send_second": 200.0,
+      "verified_bytes": 1024000,
+      "elapsed_s": 9.996719339000265,
+      "bytes_per_s": 102433.60499329638,
+      "kB_per_s": 102.43360499329638,
+      "Mbit_per_s": 0.819468839946371
+    }
+  ],
+  "carrier_after": {
+    "carrier": "1",
+    "carrier_changes": "1216",
+    "speed": "100",
+    "duplex": "full"
+  },
+  "finished_utc": "2026-11-09T10:30:26.808794+00:00"
+}

@@ -18,7 +18,7 @@
             "inherits": "default",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Debug",
-                "DOGH7_UDP_ECHO_DEMO": "OFF"
+                "DOGH7_ECHO_DEMO": "OFF"
             }
         },
         {
@@ -26,7 +26,7 @@
             "inherits": "default",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release",
-                "DOGH7_UDP_ECHO_DEMO": "OFF"
+                "DOGH7_ECHO_DEMO": "OFF"
             }
         },
         {
@@ -34,7 +34,7 @@
             "inherits": "default",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Debug",
-                "DOGH7_UDP_ECHO_DEMO": "ON"
+                "DOGH7_ECHO_DEMO": "ON"
             }
         }
     ],

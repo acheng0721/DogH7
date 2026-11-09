@@ -1,0 +1,123 @@
+{
+  "firmware_elf_sha256": "a0b0b2180b9d1477a2058ed246a8fd2b970daef64dbe1bf1346ee799f6f275d2",
+  "firmware_preset": "Echo / CMAKE_BUILD_TYPE=Debug",
+  "uart": "USART1 PA9/PA10, 115200 8N1, CH340 USB 1a86:7523",
+  "spi": "SPI1 20 MHz, GPIO Medium",
+  "echo_main_loop": "One UdpEcho_Service then WFI; SysTick wakes at 1 kHz",
+  "diagnostics_before": {
+    "w5500_words_hex": [
+      "22010104",
+      "00000001",
+      "00000000",
+      "00000001",
+      "00000000",
+      "00000001",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000"
+    ],
+    "udp_echo_counts": [
+      1,
+      1,
+      0
+    ],
+    "serial_echo_counts": [
+      512,
+      512,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1
+    ]
+  },
+  "diagnostics_after_basic": {
+    "w5500_words_hex": [
+      "22010104",
+      "00000001",
+      "00000000",
+      "00008180",
+      "00000000",
+      "00008180",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000"
+    ],
+    "udp_echo_counts": [
+      33152,
+      33152,
+      0
+    ],
+    "serial_echo_counts": [
+      241024,
+      241024,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1
+    ]
+  },
+  "diagnostic_field_order": {
+    "w5500_words": "packed status, reset, io_error, rx, rx_drop, tx, tx_timeout, socket_recovery, spi_recovery, link_down, config_error, command_timeout, version_error, last_error, last_hal_status, last_spi_error",
+    "serial": "received_bytes, transmitted_bytes, dropped_bytes, overrun_errors, framing_errors, noise_errors, parity_errors, max_queued_bytes"
+  },
+  "diagnostics_after_all": {
+    "w5500_words_hex": [
+      "22010104",
+      "00000001",
+      "00000000",
+      "00016857",
+      "00000000",
+      "00016857",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000"
+    ],
+    "udp_echo_counts": [
+      92247,
+      92247,
+      0
+    ],
+    "serial_echo_counts": [
+      587648,
+      587648,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1
+    ]
+  },
+  "final_flash_vectors": [
+    "20020000",
+    "08006ad9"
+  ],
+  "final_spi_cfg1": [
+    "10070007"
+  ]
+}

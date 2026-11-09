@@ -1,0 +1,57 @@
+{
+  "started_utc": "2026-11-09T10:31:03.318356+00:00",
+  "carrier_before": {
+    "carrier": "1",
+    "carrier_changes": "1216",
+    "speed": "100",
+    "duplex": "full"
+  },
+  "results": [
+    {
+      "transport": "serial",
+      "write_chunk_bytes": 512,
+      "window_bytes": 4096,
+      "send_duration_s": 30,
+      "sent_bytes": 346624,
+      "errors": 0,
+      "verified_bytes": 346624,
+      "elapsed_s": 30.03640384299797,
+      "bytes_per_s": 11540.12983084872,
+      "kB_per_s": 11.54012983084872,
+      "Mbit_per_s": 0.09232103864678977
+    },
+    {
+      "transport": "udp",
+      "payload_bytes": 512,
+      "window_packets": 1,
+      "send_duration_s": 30,
+      "sent_packets": 30046,
+      "received_packets": 30046,
+      "lost_or_late_packets": 0,
+      "duplicate_or_late_packets": 0,
+      "corrupt_packets": 0,
+      "packets_per_s": 1001.5090319169869,
+      "loaded_rtt": {
+        "samples": 30046,
+        "mean_ms": 0.9744447272175956,
+        "min_ms": 0.8356129983440042,
+        "p50_ms": 0.9736239990161266,
+        "p95_ms": 0.99952774871781,
+        "p99_ms": 1.0142994493435253,
+        "max_ms": 3.705503000674071
+      },
+      "verified_bytes": 15383552,
+      "elapsed_s": 30.000727943999664,
+      "bytes_per_s": 512772.6243414973,
+      "kB_per_s": 512.7726243414974,
+      "Mbit_per_s": 4.102180994731978
+    }
+  ],
+  "finished_utc": "2026-11-09T10:32:03.376685+00:00",
+  "carrier_after": {
+    "carrier": "1",
+    "carrier_changes": "1216",
+    "speed": "100",
+    "duplex": "full"
+  }
+}

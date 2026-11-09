@@ -77,69 +77,61 @@ sudo udevadm control --reload-rules
 - `Ctrl+Shift+B`：编译 Debug。
 - “终端 → 运行任务 → Flash with OpenOCD”：编译并烧录。
 - “终端 → 运行任务 → Check ST-Link connection”：检查连接。
-- `F5`，选择 `Debug with OpenOCD`：当前编译、下载并自动运行 UDP 原样回显 Demo。
-  `UDP Echo with OpenOCD` 是相同功能的明确命名入口，均使用 `build/Echo/DogH7.elf`。
+- `F5`，选择 `Debug with OpenOCD`：当前编译、下载并自动运行 USB / USART1 原样回显 Demo。
+  `USB and Serial Echo with OpenOCD` 是相同功能的明确命名入口，均使用 `build/Echo/DogH7.elf`。
 - 电机固件调试单独选择 `Motor control with OpenOCD`：编译、下载 `build/Debug/DogH7.elf`，
   并停在 `main`；按 F5 继续后才会初始化外设并进入电机启动流程。
 
 调试器使用上述用户目录中的 OpenOCD 和 GDB，无需填写 Windows 工具路径。
 
-## W5500 UDP 控制和角度反馈
+C/C++ 代码提示使用 `build/Echo/compile_commands.json`，与 F5 的回显固件一致；
+同时配置了 Arm 编译器及备用头文件路径，避免 CMake Tools 选中 Debug 后漏掉回显源文件。
+首次打开或克隆工程后先执行 `./scripts/build.sh Echo`，生成该编译数据库。
+若编辑器仍显示旧的头文件错误，运行命令面板中的 `C/C++: Reset IntelliSense Database`，
+再运行 `Developer: Reload Window`。需要查看电机固件的条件编译分支时，
+将 `compileCommands` 改为 `build/Debug/compile_commands.json`，备用宏改为 `DOGH7_ECHO_DEMO=0`。
 
-先验证通信可烧录独立的 **UDP 原样回显 Demo**：
-`./scripts/flash.sh Echo`。电脑发送什么字节，板子就返回相同字节；此版本跳过电机启动和控制。
-Packet Sender 设置及完整步骤见 [UDP 回显 Demo](docs/UDP_ECHO_DEMO.md)。
-恢复电机控制使用 `./scripts/flash.sh Debug`。以下内容对应正常电机固件。
+## USB 与 USART1 通信
 
-电机命令改为通过 W5500 网口接收，USART1 不再接收控制命令。
-接线、CubeMX 设置、电脑网卡配置及调试步骤见 [W5500 UDP 使用说明](docs/W5500_UDP.md)。
+当前 `Echo` 固件保留两条独立的原样回显通道。收到什么字节，就从同一通道返回相同字节，
+不追加消息前缀或换行，不解析电机命令，跳过电机启动与控制。
 
-- 下位机：`192.168.10.50:5000`，掩码 `255.255.255.0`。
-- 电脑有线网卡：`192.168.10.100/24`，测试程序本地 UDP 端口为 `5001`。
-- 每个 UDP 数据包包含一条完整命令，如 `LA30B30E`、`VA0.3B0.3E`。
-- SPI1 为 20 MHz，GPIO 输出速度 Medium；角度反馈目标周期 5 ms（200 Hz），CAN 控制周期为 5 ms。
-- 电脑测试程序默认每 5 ms 重发速度命令，`--interval 0.1` 可改回 100 ms；500 ms 未收到有效命令时停止速度目标推进并保持位置。
-- W5500 RX/TX 各 16 KiB，UDP 驱动支持 512 字节数据包；电机命令当前仍为 A/B 两轴，12 轴协议及 CAN 分组需另行扩展。
-
-在工程根目录运行电脑测试程序：
+| 通道 | 引脚 / 接口 | 配置 |
+| --- | --- | --- |
+| 原生 USB FS CDC | 开发板 Type-C，PA11 / PA12 | Linux `/dev/ttyACM*`，FS 12 Mbit/s 线路速率 |
+| USART1 | PA9 TX / PA10 RX，外接 USB 转串口 | 115200 baud，8N1 |
 
 ```bash
-python3 tools/motor_udp.py --command LA10B10E
-python3 tools/motor_udp.py --command VA0.3B0.3E --duration 1
+./scripts/flash.sh Echo
+python3 -B tools/usb_echo.py --text 'hello USB FS'
+python3 -B tools/benchmark_links.py --output measurements/serial-new.json
 ```
 
-收到有效命令且电机启动完成后，按 5 ms 目标周期向命令源 IP 和源端口返回实际输出轴角度：
+串口助手选择相应设备，关闭本地回显。USB 端口设置的 115200 只是 CDC 参数，不限制 USB 线路速率。
+USB 复位或重新烧录后需要按实际设备编号重新打开连接。
+完整 CubeMX 设置、USB 时钟修复与测试方法见 [USB FS CDC 使用说明](docs/USB_FS_CDC.md)。
 
-```text
-M1=+12.345deg,M2=+23.456deg
-```
+W5500 功能已移除：SPI1、PA5 / PA6 / PA7、PB0 / PB1 均已从 `DogH7.ioc` 释放，
+驱动、网络参数、UDP 控制/反馈/回显及电脑端网络控制工具已删除。
+历史实测数据仍保留在 `measurements/`，此前的串口/UDP 对比见
+[历史实测记录](docs/LINK_BENCHMARK_2026-11-09.md)，其中 UDP 数据对应移除前的固件。
 
-`M1`、`M2` 对应 CAN 节点 ID 1、2。未收到反馈或反馈超过 50 ms 未更新时显示 `NA`。
-角度依据反馈帧 Byte0~1 的 16 位位置值解码，再换算减速比和方向。
-CAN 位置映射仍为 -12.5～12.5 rad，须与电机保存的参数一致。
+## 电机代码与坐标
 
-## 外接减速比与位置命令
+CAN FD 电机底层、反馈解码、方向与减速换算保留在 `Debug` / `Release` 电机配置中。
+当前 USB / USART1 Echo 模式仅用于通信验证；发送 `LA30B30E`、`VA0.3B0.3E` 只会原样返回，
+不会控制电机。原 UDP 命令解析随网络功能一同移除。
 
-A（1 号）电机外接 3 倍减速，并反转方向：输出轴正转 1 圈，对应电机反转 3 圈。
-B（2 号）电机没有额外减速，方向保持不变。在 `Core/Src/main.c` 中配置：
-`MOTOR1_GEAR_RATIO=3.0f`、`MOTOR1_DIRECTION=-1.0f`，
-`MOTOR2_GEAR_RATIO=1.0f`、`MOTOR2_DIRECTION=1.0f`。
-
-UDP 角度反馈和 `L` 位置命令统一使用**外部输出轴角度**：
+A（1 号）电机外接 3 倍减速并反转方向，B（2 号）没有额外减速且方向不变。
+`Core/Src/main.c` 中的 `MOTOR1_GEAR_RATIO=3.0f`、`MOTOR1_DIRECTION=-1.0f`，
+`MOTOR2_GEAR_RATIO=1.0f`、`MOTOR2_DIRECTION=1.0f` 保持原值。
 
 | 项目 | 1 号电机 | 2 号电机 |
 | --- | --- | --- |
-| UDP 显示 | −电机角度 ÷ 3 | 电机角度 |
-| 输出轴目标 30° | 电机目标 −90° | 电机目标 30° |
-| 输出轴限位 | 0～45°，对应电机 −135～0° | 0～45° |
+| 输出轴反馈角度 | −电机角度 ÷ 3 | 电机角度 |
+| 输出轴目标 30° 对应电机角度 | −90° | 30° |
+| 输出轴限位 | 0～45° | 0～45° |
+| 输出轴速度上限 | 1 rad/s | 3 rad/s |
 
-例如发送 `LA30B30E`，表示两个外部输出轴都到 30°。零位沿用电机保存的机械零位，
-仅换算外接减速比和方向，不额外设置零点偏移。
-
-`V` 速度命令同样按输出轴 rad/s 解释。为保持原来的电机侧 3 rad/s 速度上限，
-1 号输出轴速度及位置斜坡最高为 1 rad/s，2 号最高为 3 rad/s。
-例如 `VA1B1E` 表示两个输出轴均以 1 rad/s 运动，对应 A 电机 −3 rad/s、B 电机 +1 rad/s，
-仍受输出轴 0～45° 限位约束。
-
-USART1 仅保留可选启动/错误诊断，默认关闭；需要诊断时，可将 `Core/Inc/main.h` 中的
-`MOTOR_UART_DIAGNOSTICS_ENABLED` 改为 `1` 后重新编译。
+零位沿用电机保存的机械零位，未额外设置偏移。USART1 电机启动/错误诊断默认关闭，
+可通过 `Core/Inc/main.h` 的 `MOTOR_UART_DIAGNOSTICS_ENABLED` 开启；不影响 Echo 配置。

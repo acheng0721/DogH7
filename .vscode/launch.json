@@ -2,7 +2,7 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "UDP Echo with OpenOCD",
+            "name": "USB and Serial Echo with OpenOCD",
             "cwd": "${workspaceFolder}",
             "executable": "${workspaceFolder}/build/Echo/DogH7.elf",
             "request": "launch",
@@ -15,7 +15,7 @@
             "configFiles": [
                 "${workspaceFolder}/openocd.cfg"
             ],
-            "preLaunchTask": "Build UDP Echo",
+            "preLaunchTask": "Build USB and Serial Echo",
             "runToEntryPoint": "",
             "breakAfterReset": false
         },
@@ -33,7 +33,7 @@
             "configFiles": [
                 "${workspaceFolder}/openocd.cfg"
             ],
-            "preLaunchTask": "Build UDP Echo",
+            "preLaunchTask": "Build USB and Serial Echo",
             "runToEntryPoint": "",
             "breakAfterReset": false
         },
