@@ -1,6 +1,6 @@
 # 串口与 W5500 UDP 历史实机测试（2026-11-09）
 
-本文保存移除 W5500 之前的实机结果。当前工程已删除 W5500 / UDP 代码及 CubeMX 配置；
+本文保存移除 W5500 之前的实机结果。当前工程已删除 W5500 / UDP 和 USART1 的代码及 CubeMX 配置；
 本页网络配置和吞吐结论仅描述测量时的固件，原始数据继续保留。
 
 已使用当前开发板、USB 转串口模块、W5500 和网线实际收发。不是仿真或本机回环。
@@ -114,16 +114,9 @@ UDP 约 44.4 倍于本次 115200 波特率串口的有效吞吐。
 当前电机控制协议仍只解析 A/B 两台电机，本次没有扩展 12 电机解析器。
 如后续需要更高频率，应先调整网络服务调度/批处理，再实测延迟及丢包。
 
-## 原始记录与当前串口复测
+## 原始记录
 
-移除 W5500 后，当前程序仅支持 USB / USART1 回显；旧 UDP 测试入口已经删除。
-串口仍可通过以下方式复测，关闭占用设备的串口助手后执行：
-
-```bash
-./scripts/flash.sh Echo
-python3 -B tools/benchmark_links.py --seconds 30 --output measurements/serial-new.json
-```
-
+当前固件仅通过 USB 通信，不再支持物理 USART1 或 UDP 复测；历史实测文件仍保留。
 USB 复测方法见 [USB FS CDC 使用说明](USB_FS_CDC.md)。历史结果如下：
 
 - [基础延迟与吞吐原始 JSON（含每个 RTT 样本）](../measurements/links-2026-11-09.json)
@@ -133,4 +126,4 @@ USB 复测方法见 [USB FS CDC 使用说明](USB_FS_CDC.md)。历史结果如�
 - [ST-Link 最终读数原文](../measurements/links-2026-11-09-diagnostics.txt)
 
 本次 Echo 已通过烧录校验，Echo / Debug / Release 均编译通过；现有驱动和电机协议主机测试通过。
-这描述的是当时支持串口和 UDP 的 Echo 固件；当前版本只保留 USB 与串口。
+这描述的是当时支持串口和 UDP 的 Echo 固件；当前版本只保留 USB 通信。

@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 import time
 
-from benchmark_links import Serial, serial_latency, serial_throughput
+from usb_cdc import UsbCdcPort, echo_latency, echo_throughput
 
 
 def main():
@@ -32,7 +32,7 @@ def main():
               "started_utc": datetime.now(timezone.utc).isoformat(),
               "note": "Host application RTT includes Linux/USB. CDC line coding does not limit USB wire speed.",
               "latency": [], "throughput": []}
-    link = Serial(args.device, 115200)
+    link = UsbCdcPort(args.device)
     try:
         data = args.text.encode("utf-8")
         if not data:
@@ -47,11 +47,11 @@ def main():
         print("USB echo passed: text and 512 binary bytes are identical", flush=True)
         if args.benchmark:
             for size in (32, 128, 512):
-                entry = serial_latency(link, size, args.samples)
+                entry = echo_latency(link, size, args.samples)
                 entry["transport"] = "usb_cdc_fs"
                 result["latency"].append(entry)
                 print(json.dumps({k: v for k, v in entry.items() if k != "rtt_samples_ms"}), flush=True)
-            entry = serial_throughput(link, args.seconds)
+            entry = echo_throughput(link, args.seconds)
             entry["transport"] = "usb_cdc_fs"
             result["throughput"].append(entry)
             print(json.dumps(entry), flush=True)

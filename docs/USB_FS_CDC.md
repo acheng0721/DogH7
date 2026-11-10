@@ -2,7 +2,7 @@
 
 `Debug` / `Release` 现在支持 [USB 双电机控制](USB_MOTOR_CONTROL.md)。本页回显操作须使用 `Echo` 固件。
 
-`Echo` 固件现在支持 USB CDC 和 USART1 两条独立的原样回显通道。
+`Echo` 固件通过原生 USB CDC 原样回显；USART1 配置和收发代码已移除。
 USB 接收到的二进制字节按顺序原样返回，不增加换行，不解析电机命令。
 本版跳过电机启动和 CAN 控制。`Debug` / `Release` 电机版不启用 USB 回显。
 
@@ -23,7 +23,7 @@ CubeMX 界面若此前已经打开此工程，请关闭旧视图后重新打开�
 | CRS | 不启用；晶振方案不依赖 USB SOF 校准 |
 | USB IRQ | OTG_FS_IRQn，优先级 5/0 |
 | USB DMA / LPM / 低功耗 / SOF 引脚输出 | 关闭 |
-| VBUS sensing | 关闭；PA9 保留为 USART1_TX |
+| VBUS sensing | 关闭；PA9 不分配外设 |
 | USB 描述符供电方式 | Self powered，沿用现有独立供电 |
 | 主时钟 | 板载 HSE 25 MHz → PLL1 M=5 / N=160 / P=2 → CPU 400 MHz |
 | AHB / APB | 200 MHz / 100 MHz |
@@ -31,7 +31,7 @@ CubeMX 界面若此前已经打开此工程，请关闭旧视图后重新打开�
 | 最小堆 / 栈 | 0x2000 / 0x1000；实际使用的 `STM32H743XX_FLASH.ld` 已同步 |
 
 按开发板原理图使用板载 25 MHz 晶振，USB 独立使用 PLL3Q 的 48 MHz。
-CPU 保持 400 MHz，PLL1Q 保持 80 MHz，串口和 CAN 的工作频率保持原值。
+CPU 保持 400 MHz，PLL1Q 保持 80 MHz，CAN 的工作频率保持原值。
 USB 中间件和 PCD 的 LPM 标志统一关闭，并同步到 IOC。
 
 ### CPU 休眠时的 USB 时钟
@@ -65,7 +65,7 @@ __HAL_RCC_USB2_OTG_FS_ULPI_CLK_SLEEP_DISABLE();
 | Type-C VBUS | 板上 +5 V，未接 PA9 |
 | U2 主晶振 | 25 MHz，PH0 / PH1 |
 
-因此本板使用当前 `USB_OTG_FS` 配置，PA9 可继续用于 USART1_TX。
+因此本板使用当前 `USB_OTG_FS` 配置，PA9 无需接 VBUS；PA9 / PA10 已释放。
 板载 Type-C 直接连接 MCU，不包含硬件 USB 转串口芯片；运行 CDC 固件并成功枚举后
 才会出现 `/dev/ttyACM*`。原理图备注也明确说明 Type-C 使用 PA11/PA12。
 
@@ -73,7 +73,7 @@ __HAL_RCC_USB2_OTG_FS_ULPI_CLK_SLEEP_DISABLE();
 ST-Link、CH340 或只接电源的 USB 口不提供这条 CDC 通道。
 USB PHY 的 VDD33USB 需按开发板原理图正常供电。
 
-未连接 USB 时不会等待电脑，也不会阻止 UART 测试。
+未连接 USB 时主循环继续运行；电机通信状态仍按原有逻辑处理。
 
 ## 编译、下载与测试
 
@@ -81,7 +81,7 @@ USB PHY 的 VDD33USB 需按开发板原理图正常供电。
 ./scripts/flash.sh Echo
 ```
 
-VS Code 请选择 `USB and Serial Echo with OpenOCD`，按 F5，运行 `build/Echo/DogH7.elf`。
+VS Code 请选择 `USB Echo with OpenOCD`，按 F5，运行 `build/Echo/DogH7.elf`。
 `Debug with OpenOCD` 已改为 USB 电机控制，不用于原样回显。
 连接正确且枚举成功后，Linux 通常会出现 `/dev/ttyACM0`，USB ID 为 `0483:5740`。
 设备编号可能变化，以系统实际识别结果为准。
@@ -124,7 +124,7 @@ USB 复位、取消配置和重新配置时清理旧连接的未完成数据。
 ## 2026-11-09 USB 实测记录
 
 本节速率和延迟对应移除 W5500 前的 Echo 固件，作为历史实测数据保留。
-当前工程已移除 W5500、SPI1 及 UDP 功能；USB 和串口的时钟、缓冲及回显方式保持原值。
+当前工程已移除 W5500、SPI1、UDP 及 USART1；本节数据仅描述当时的固件。
 
 最终 `Echo` 固件已通过 ST-Link 烧录及校验，电脑识别为 `0483:5740`，端口为
 `/dev/ttyACM0`。以下测量期间 CPU 正常执行 `__WFI()`，没有调试暂停。
@@ -168,7 +168,9 @@ UDP 约 0.99 ms；不能把小包延迟优势推广到全部长度。
 6.16 重新生成并逐文件比较，内容一致。Echo / Debug / Release 均编译通过。
 上述测试对应当时的 `Echo` 固件。
 
-## 移除 W5500 后的 CubeMX 配置
+## 历史：移除 W5500 后的检查（2026-11-09）
+
+以下内容记录当时保留 USART1 的版本；当前配置见下一节。
 
 `DogH7.ioc` 不再启用 SPI1，也不配置原 W5500 的 PA5 / PA6 / PA7、PB0 / PB1。
 USART1 的 PA9 / PA10、USB FS 的 PA11 / PA12，以及 CAN FD 的 PD0 / PD1 保留。
@@ -176,7 +178,7 @@ HSE 25 MHz、CPU 400 MHz、PLL1Q 80 MHz 和 USB PLL3Q 48 MHz 保持原值，
 USB 的 CPU 休眠时钟修复仍在 `usbd_conf.c` 的 USER CODE 区域。
 
 CMake 回显开关已改为 `DOGH7_ECHO_DEMO`，`Echo` preset 开启，`Debug` / `Release` 关闭。
-VS Code 当前仅 `USB and Serial Echo with OpenOCD` 使用 Echo 固件；默认 Debug 入口为 USB 电机控制。
+VS Code 当前仅 `USB Echo with OpenOCD` 使用 Echo 固件；默认 Debug 入口为 USB 电机控制。
 USB 回显与串口回显互相独立；每条通道的数据只返回到原通道。
 
 本次移除后的检查结果：
@@ -193,3 +195,18 @@ USB 回显与串口回显互相独立；每条通道的数据只返回到原通�
   本轮未重新进行物理串口收发测量。
 
 原始 USB 检查记录见 [移除 W5500 后的 USB 实测](../measurements/usb-without-w5500-2026-11-09.json)。
+
+## 当前 CubeMX 配置：仅 USB 通信
+
+`DogH7.ioc` 已移除 USART1 Asynchronous、USART1_IRQn 和 PA9 / PA10 的引脚分配。
+`usart.c/.h`、`serial_echo_demo.c/.h`、串口启动诊断和应用中断处理已删除，
+HAL UART 模块关闭，CMake 不再编译 UART 驱动。
+USB CDC 使用的 Linux 虚拟串口仍会显示为 `/dev/ttyACM*`，这属于原生 USB 通信。
+
+保留 USB FS PA11 / PA12、CAN FD PD0 / PD1 和 SWD PA13 / PA14。
+USB 的 48 MHz 时钟、CPU 休眠时钟修复、收发缓冲和电机控制周期保持原值。
+`Debug` / `Release` 为 USB 双电机控制；`Echo` 仅做 USB 回显。
+VS Code 的回显入口改为 `USB Echo with OpenOCD`。
+
+已在工程副本中用 CubeMX 6.16 重新生成并比较，USB 回调和电机 USER CODE 保留。
+若 CubeMX 已经打开旧工程，请关闭后重新打开根目录的 `DogH7.ioc`，再进行配置或生成。

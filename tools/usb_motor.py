@@ -9,7 +9,7 @@ import select
 import sys
 import time
 
-from benchmark_links import Serial
+from usb_cdc import UsbCdcPort
 
 
 def validate(command):
@@ -64,7 +64,7 @@ def main():
             parser.error("请通过 --device 指定 USB CDC 端口")
         args.device = devices[0]
 
-    link = Serial(args.device, 115200)
+    link = UsbCdcPort(args.device)
     velocity = args.command.startswith("V")
     received = bytearray()
     received_any = False

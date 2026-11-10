@@ -79,32 +79,32 @@ sudo udevadm control --reload-rules
 - “终端 → 运行任务 → Check ST-Link connection”：检查连接。
 - `F5`，选择 `Debug with OpenOCD` 或 `USB Motor control with OpenOCD`：
   编译、下载并自动运行 USB 双电机控制固件，使用 `build/Debug/DogH7.elf`。
-- `USB and Serial Echo with OpenOCD`：下载 USB / USART1 原样回显固件，跳过电机控制。
+- `USB Echo with OpenOCD`：下载 USB 原样回显固件，跳过电机控制。
 
 调试器使用上述用户目录中的 OpenOCD 和 GDB，无需填写 Windows 工具路径。
 C/C++ 代码提示使用 `build/Debug/compile_commands.json`；首次打开先执行 `./scripts/build.sh Debug`。
 若仍有旧的头文件错误，运行 `C/C++: Reset IntelliSense Database`，再运行 `Developer: Reload Window`。
 
-## USB 与 USART1 通信
+## USB 通信
 
 `Debug` / `Release` 通过 USB CDC 控制双电机，使用方法见下节。
-`Echo` 固件保留两条独立的原样回显通道。收到什么字节，就从同一通道返回相同字节，
+`Echo` 固件通过原生 USB 原样回显。收到什么字节，就返回相同字节，
 不追加消息前缀或换行，不解析电机命令，跳过电机启动与控制。
 
 | 通道 | 引脚 / 接口 | 配置 |
 | --- | --- | --- |
 | 原生 USB FS CDC | 开发板 Type-C，PA11 / PA12 | Linux `/dev/ttyACM*`，FS 12 Mbit/s 线路速率 |
-| USART1 | PA9 TX / PA10 RX，外接 USB 转串口 | 115200 baud，8N1 |
 
 ```bash
 ./scripts/flash.sh Echo
 python3 -B tools/usb_echo.py --text 'hello USB FS'
-python3 -B tools/benchmark_links.py --output measurements/serial-new.json
 ```
 
 串口助手选择相应设备，关闭本地回显。USB 端口设置的 115200 只是 CDC 参数，不限制 USB 线路速率。
 USB 复位或重新烧录后需要按实际设备编号重新打开连接。
 完整 CubeMX 设置、USB 时钟修复与测试方法见 [USB FS CDC 使用说明](docs/USB_FS_CDC.md)。
+
+USART1 已从 CubeMX 和代码移除，PA9 / PA10 已释放；通信仅使用 USB CDC。
 
 W5500 功能已移除：SPI1、PA5 / PA6 / PA7、PB0 / PB1 均已从 `DogH7.ioc` 释放，
 驱动、网络参数、UDP 控制/反馈/回显及电脑端网络控制工具已删除。
@@ -153,5 +153,4 @@ B 使用 `MOTOR2_GEAR_RATIO=1.0f`、`MOTOR2_DIRECTION=-1.0f`。
 | 输出轴限位 | 0～45° | 0～45° |
 | 输出轴速度上限 | 1 rad/s | 3 rad/s |
 
-零位沿用电机保存的机械零位，未额外设置偏移。USART1 电机启动/错误诊断默认关闭，
-可通过 `Core/Inc/main.h` 的 `MOTOR_UART_DIAGNOSTICS_ENABLED` 开启；不影响 Echo 配置。
+零位沿用电机保存的机械零位，未额外设置偏移。

@@ -136,7 +136,7 @@ void UsbEcho_TransmitComplete(void)
 
 void UsbEcho_Service(void)
 {
-  /* Serialize with reset/OUT/IN callbacks, without masking UART or SysTick. */
+  /* Serialize with reset/OUT/IN callbacks, without masking CAN or SysTick. */
   if (NVIC_GetEnableIRQ(OTG_FS_IRQn) != 0U)
   {
     NVIC_DisableIRQ(OTG_FS_IRQn);

@@ -19,7 +19,6 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "fdcan.h"
-#include "usart.h"
 #include "usb_device.h"
 #include "gpio.h"
 
@@ -31,7 +30,6 @@
 #include <string.h>
 #include "motor_command.h"
 #if DOGH7_ECHO_DEMO
-#include "serial_echo_demo.h"
 #include "usb_echo_demo.h"
 #else
 #include "usb_motor.h"
@@ -39,7 +37,7 @@
 
 /*
  * 工程功能概览：
- * 1. Echo 固件通过 USB CDC 和 USART1 原样回显，不启动电机；
+ * 1. Echo 固件通过 USB CDC 原样回显，不启动电机；
  * 2. 电机固件通过 USB CDC 接收双电机指令，5 ms 周期生成 MIT 控制量；
  * 3. 两台电机的控制量放入同一个 ID=0x20、DLC=64 的 CAN FD 广播帧；
  * 4. 接收电机反馈，用于角度限位、故障诊断和 CAN 超时恢复。
@@ -281,8 +279,6 @@ static void Motorevo_PackMit(float position_ref,
 static HAL_StatusTypeDef Motorevo_SetControlModeMit(uint8_t motor_id);
 static HAL_StatusTypeDef Motorevo_ClearFault(uint8_t motor_id);
 static HAL_StatusTypeDef Motorevo_TryStartup(void);
-static void Motorevo_ReportStartup(const char *stage, uint8_t motor_id,
-                                   HAL_StatusTypeDef status);
 
 /* 反馈接收、周期控制以及故障恢复任务。 */
 static void Motorevo_ConfigRxFilter(void);
@@ -349,14 +345,12 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
-  MX_USART1_UART_Init();
   MX_FDCAN1_Init();
   MX_USB_DEVICE_Init();
   /* USER CODE BEGIN 2 */
 
 #if DOGH7_ECHO_DEMO
   /* Echo 固件不进入下方电机启动流程，也不发送 CAN 控制或角度报告。 */
-  SerialEcho_Init();
   for (;;)
   {
     UsbEcho_Service();
@@ -372,7 +366,6 @@ int main(void)
   }
 
   /* 启动失败时重试通信；未确认两台电机的模式前不使能。 */
-  Motorevo_ReportStartup("CAN_STARTED", 0U, HAL_OK);
   Motorevo_DelayWithFeedback(MOTOR_STARTUP_SETTLE_MS);
   for (;;)
   {
@@ -382,16 +375,10 @@ int main(void)
       break;
     }
 
-    /* 在重启控制器前读取错误，保留 ACK/位错误、Bus-Off 等现场。 */
-    Motorevo_ReportStartup(motor_startup_stage, motor_startup_id, status);
-    status = Motorevo_RestartFdcan();
-    if (status != HAL_OK)
-    {
-      Motorevo_ReportStartup("CAN_RESTART", 0U, status);
-    }
+    /* 重启 CAN 控制器，随后按原周期重试启动。 */
+    (void)Motorevo_RestartFdcan();
     Motorevo_DelayWithFeedback(MOTOR_STARTUP_RETRY_MS);
   }
-  Motorevo_ReportStartup("READY", 0U, HAL_OK);
 
   for (uint8_t motor_index = 0U;
        motor_index < MOTOR_COUNT;
@@ -510,39 +497,6 @@ void SystemClock_Config(void)
 }
 
 /* USER CODE BEGIN 4 */
-
-/* 可选的 USART1 启动诊断；默认关闭。 */
-static void Motorevo_ReportStartup(const char *stage, uint8_t motor_id,
-                                   HAL_StatusTypeDef status)
-{
-#if MOTOR_UART_DIAGNOSTICS_ENABLED
-  FDCAN_ProtocolStatusTypeDef protocol = {0};
-  FDCAN_ErrorCountersTypeDef counters = {0};
-  char line[224];
-
-  (void)HAL_FDCAN_GetProtocolStatus(&hfdcan1, &protocol);
-  (void)HAL_FDCAN_GetErrorCounters(&hfdcan1, &counters);
-  int length = snprintf(line, sizeof(line),
-      "BOOT step=%s id=%u hal=%u clk=%lu lec=%lu dlec=%lu tec=%lu rec=%lu bo=%lu free=%lu err=0x%08lX\r\n",
-      stage, (unsigned)motor_id, (unsigned)status,
-      (unsigned long)HAL_RCCEx_GetPeriphCLKFreq(RCC_PERIPHCLK_FDCAN),
-      (unsigned long)protocol.LastErrorCode,
-      (unsigned long)protocol.DataLastErrorCode,
-      (unsigned long)counters.TxErrorCnt,
-      (unsigned long)counters.RxErrorCnt,
-      (unsigned long)protocol.BusOff,
-      (unsigned long)HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1),
-      (unsigned long)HAL_FDCAN_GetError(&hfdcan1));
-  if ((length > 0) && ((size_t)length < sizeof(line)))
-  {
-    (void)HAL_UART_Transmit(&huart1, (uint8_t *)line, (uint16_t)length, 100U);
-  }
-#else
-  (void)stage;
-  (void)motor_id;
-  (void)status;
-#endif
-}
 
 static HAL_StatusTypeDef Motorevo_TryStartup(void)
 {
@@ -1509,14 +1463,6 @@ void MPU_Config(void)
 void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
-#if MOTOR_UART_DIAGNOSTICS_ENABLED
-  /* 串口已初始化时报告外设初始化错误，避免无提示停止。 */
-  if ((huart1.Instance == USART1) && (huart1.gState == HAL_UART_STATE_READY))
-  {
-    static const uint8_t message[] = "FATAL peripheral init failed; check FDCAN/UART in debugger\r\n";
-    (void)HAL_UART_Transmit(&huart1, message, sizeof(message) - 1U, 100U);
-  }
-#endif
   __disable_irq();
   while (1)
   {

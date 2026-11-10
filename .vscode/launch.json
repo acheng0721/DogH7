@@ -37,7 +37,7 @@
             "runToEntryPoint": ""
         },
         {
-            "name": "USB and Serial Echo with OpenOCD",
+            "name": "USB Echo with OpenOCD",
             "cwd": "${workspaceFolder}",
             "executable": "${workspaceFolder}/build/Echo/DogH7.elf",
             "request": "launch",
@@ -50,7 +50,7 @@
             "configFiles": [
                 "${workspaceFolder}/openocd.cfg"
             ],
-            "preLaunchTask": "Build USB and Serial Echo",
+            "preLaunchTask": "Build USB Echo",
             "runToEntryPoint": "",
             "breakAfterReset": false
         }

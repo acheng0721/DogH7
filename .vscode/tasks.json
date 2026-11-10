@@ -2,7 +2,7 @@
     "version": "2.0.0",
     "tasks": [
         {
-            "label": "Build USB and Serial Echo",
+            "label": "Build USB Echo",
             "type": "process",
             "command": "${workspaceFolder}/scripts/build.sh",
             "args": [
@@ -17,7 +17,7 @@
             ]
         },
         {
-            "label": "Flash USB and Serial Echo",
+            "label": "Flash USB Echo",
             "type": "process",
             "command": "${workspaceFolder}/scripts/flash.sh",
             "args": [

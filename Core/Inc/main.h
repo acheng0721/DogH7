@@ -60,9 +60,6 @@ void Error_Handler(void);
 
 /* USER CODE BEGIN Private defines */
 
-/* 电机固件的 USART1 启动/错误诊断开关；不影响 Echo 固件回显。 */
-#define MOTOR_UART_DIAGNOSTICS_ENABLED 0
-
 /* USER CODE END Private defines */
 
 #ifdef __cplusplus

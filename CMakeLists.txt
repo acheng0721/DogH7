@@ -27,7 +27,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
 # Core project settings
 project(${CMAKE_PROJECT_NAME} LANGUAGES C ASM)
 message("Build type: " ${CMAKE_BUILD_TYPE})
-option(DOGH7_ECHO_DEMO "Build USB CDC and USART1 echo without starting motor control" OFF)
+option(DOGH7_ECHO_DEMO "Build USB CDC echo without starting motor control" OFF)
 
 # Enable CMake support for ASM and C languages
 enable_language(C ASM)
@@ -46,10 +46,9 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 # Add sources to executable
 if(DOGH7_ECHO_DEMO)
     target_sources(${CMAKE_PROJECT_NAME} PRIVATE
-        Core/Src/serial_echo_demo.c
         Core/Src/usb_echo_demo.c
     )
-    message(STATUS "USART1 and USB CDC echo enabled: motor startup and control are bypassed")
+    message(STATUS "USB CDC echo enabled: motor startup and control are bypassed")
 else()
     target_sources(${CMAKE_PROJECT_NAME} PRIVATE
         Core/Src/usb_motor.c

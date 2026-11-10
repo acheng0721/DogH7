@@ -1,14 +1,14 @@
 # USB 控制双电机
 
 `Debug` / `Release` 使用原生 USB FS CDC 接收命令，通过现有 CAN FD 广播帧控制
-A、B 两台电机。W5500 和 UDP 仍然移除。`Echo` 保留独立 USB / USART1 原样回显。
+A、B 两台电机。W5500 和 UDP 仍然移除。`Echo` 保留 USB 原样回显。
 
 ## 接线、CubeMX 和烧录
 
 - USB：开发板 Type-C（PA11 D− / PA12 D+）接电脑，选择 `/dev/ttyACM*`。
 - 电机：继续使用原来的 CAN FD 接线、电机电源和 CAN ID，A=1，B=2。
-- USART1：PA9 TX / PA10 RX，保留 115200 8N1 配置；电机版不从 USART1 接收控制指令。
-- CubeMX 配置无需再改：继续使用 USB_OTG_FS Device CDC、PLL3Q 48 MHz 和原有 CAN FD。
+- USART1 已移除，PA9 / PA10 已释放，不再初始化串口或启用串口中断。
+- CubeMX 的 `DogH7.ioc` 已同步为 USB 通信：使用 USB_OTG_FS Device CDC、PLL3Q 48 MHz 和原有 CAN FD。
   USB 的休眠时钟修复保留。应用修改位于生成文件的 USER CODE 区域，新模块通过顶层 CMake 加入。
   在 CubeMX 中保留 Keep User Code；重新生成后用现有 CMake 编译。
 
@@ -19,7 +19,7 @@ A、B 两台电机。W5500 和 UDP 仍然移除。`Echo` 保留独立 USB / USAR
 
 VS Code 按 F5 选择 `Debug with OpenOCD` 或 `USB Motor control with OpenOCD`，
 均编译、烧录并自动运行 `build/Debug/DogH7.elf`。
-`USB and Serial Echo with OpenOCD` 仍运行 Echo，只回显，不控制电机。
+`USB Echo with OpenOCD` 仍运行 Echo，只回显，不控制电机。
 代码提示默认使用 Debug 编译数据库。
 
 固件先配置两台电机 MIT 模式并使能。首条有效运动命令之前，CAN 广播使用零刚度槽位，
