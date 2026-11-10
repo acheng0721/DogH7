@@ -2,7 +2,7 @@
     "configurations": [
         {
             "name": "STM32 Linux",
-            "compileCommands": "${workspaceFolder}/build/Echo/compile_commands.json",
+            "compileCommands": "${workspaceFolder}/build/Debug/compile_commands.json",
             "compilerPath": "${env:HOME}/.local/share/dogh7-tools/bin/arm-none-eabi-gcc",
             "compilerArgs": [
                 "-mcpu=cortex-m7",
@@ -26,7 +26,7 @@
                 "USE_HAL_DRIVER",
                 "STM32H743xx",
                 "DEBUG",
-                "DOGH7_ECHO_DEMO=1"
+                "DOGH7_ECHO_DEMO=0"
             ],
             "intelliSenseMode": "linux-gcc-arm",
             "cStandard": "gnu11",

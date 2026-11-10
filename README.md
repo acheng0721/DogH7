@@ -77,23 +77,18 @@ sudo udevadm control --reload-rules
 - `Ctrl+Shift+B`：编译 Debug。
 - “终端 → 运行任务 → Flash with OpenOCD”：编译并烧录。
 - “终端 → 运行任务 → Check ST-Link connection”：检查连接。
-- `F5`，选择 `Debug with OpenOCD`：当前编译、下载并自动运行 USB / USART1 原样回显 Demo。
-  `USB and Serial Echo with OpenOCD` 是相同功能的明确命名入口，均使用 `build/Echo/DogH7.elf`。
-- 电机固件调试单独选择 `Motor control with OpenOCD`：编译、下载 `build/Debug/DogH7.elf`，
-  并停在 `main`；按 F5 继续后才会初始化外设并进入电机启动流程。
+- `F5`，选择 `Debug with OpenOCD` 或 `USB Motor control with OpenOCD`：
+  编译、下载并自动运行 USB 双电机控制固件，使用 `build/Debug/DogH7.elf`。
+- `USB and Serial Echo with OpenOCD`：下载 USB / USART1 原样回显固件，跳过电机控制。
 
 调试器使用上述用户目录中的 OpenOCD 和 GDB，无需填写 Windows 工具路径。
-
-C/C++ 代码提示使用 `build/Echo/compile_commands.json`，与 F5 的回显固件一致；
-同时配置了 Arm 编译器及备用头文件路径，避免 CMake Tools 选中 Debug 后漏掉回显源文件。
-首次打开或克隆工程后先执行 `./scripts/build.sh Echo`，生成该编译数据库。
-若编辑器仍显示旧的头文件错误，运行命令面板中的 `C/C++: Reset IntelliSense Database`，
-再运行 `Developer: Reload Window`。需要查看电机固件的条件编译分支时，
-将 `compileCommands` 改为 `build/Debug/compile_commands.json`，备用宏改为 `DOGH7_ECHO_DEMO=0`。
+C/C++ 代码提示使用 `build/Debug/compile_commands.json`；首次打开先执行 `./scripts/build.sh Debug`。
+若仍有旧的头文件错误，运行 `C/C++: Reset IntelliSense Database`，再运行 `Developer: Reload Window`。
 
 ## USB 与 USART1 通信
 
-当前 `Echo` 固件保留两条独立的原样回显通道。收到什么字节，就从同一通道返回相同字节，
+`Debug` / `Release` 通过 USB CDC 控制双电机，使用方法见下节。
+`Echo` 固件保留两条独立的原样回显通道。收到什么字节，就从同一通道返回相同字节，
 不追加消息前缀或换行，不解析电机命令，跳过电机启动与控制。
 
 | 通道 | 引脚 / 接口 | 配置 |
@@ -118,18 +113,43 @@ W5500 功能已移除：SPI1、PA5 / PA6 / PA7、PB0 / PB1 均已从 `DogH7.ioc`
 
 ## 电机代码与坐标
 
-CAN FD 电机底层、反馈解码、方向与减速换算保留在 `Debug` / `Release` 电机配置中。
-当前 USB / USART1 Echo 模式仅用于通信验证；发送 `LA30B30E`、`VA0.3B0.3E` 只会原样返回，
-不会控制电机。原 UDP 命令解析随网络功能一同移除。
+`Debug` / `Release` 已接入 USB 双电机控制；`Echo` 仍只原样回显，不控制电机。
+首条有效运动命令前不会自动回零。电机初始化、CAN FD 广播、反馈、方向、减速比和限位继续使用原有实现。
 
-A（1 号）电机外接 3 倍减速并反转方向，B（2 号）没有额外减速且方向不变。
-`Core/Src/main.c` 中的 `MOTOR1_GEAR_RATIO=3.0f`、`MOTOR1_DIRECTION=-1.0f`，
-`MOTOR2_GEAR_RATIO=1.0f`、`MOTOR2_DIRECTION=1.0f` 保持原值。
+| USB 命令 | 含义 |
+| --- | --- |
+| `LA10B20E` | A 到 10°、B 到 20°，均为输出轴角度 |
+| `VA0.3B0.3E` | 两台输出轴速度 +0.3 rad/s，单次发送后持续执行到限位 |
+| `SE` | 停止轨迹并保持位置，不失能 |
+| `QE` | 查询两台电机的完整反馈 |
+
+正常每 20 ms 返回一组完整反馈，A/B 各一行：
+
+```text
+[12340 ms] A(id=1) angle=+30.00 deg | speed=+0.300 rad/s | torque_motor=+1.250 Nm | temp=25 C | enabled=ON | status=0x0001 | faults=NONE | age=0 ms
+[12340 ms] B(id=2) angle=+15.00 deg | speed=+0.300 rad/s | torque_motor=-0.500 Nm | temp=26 C | enabled=ON | status=0x0001 | faults=NONE | age=0 ms
+```
+
+以上是格式示例。角度和速度使用输出轴坐标，扭矩保留电机侧数值；故障位显示名称。
+未收到回包显示 `NO_DATA`，超过 50 ms 未更新显示 `STALE`。
+越界命令整条拒绝；速度命令保持有效，直到限位、停止命令或通信异常。
+详细说明和异常含义见 [USB 双电机控制](docs/USB_MOTOR_CONTROL.md)。
+
+```bash
+./scripts/flash.sh Debug
+python3 -B tools/usb_motor.py --device /dev/ttyACM0
+python3 -B tools/usb_motor.py --device /dev/ttyACM0 --command LA5B5E --seconds 3
+```
+
+两台电机均以用户观察的顺时针为正方向：正速度顺时针转、反馈角度增加；负速度反之。
+A（1 号）保留外接 3 倍减速，B（2 号）没有额外减速。
+`Core/Src/main.c` 中 A 使用 `MOTOR1_GEAR_RATIO=3.0f`、`MOTOR1_DIRECTION=1.0f`，
+B 使用 `MOTOR2_GEAR_RATIO=1.0f`、`MOTOR2_DIRECTION=-1.0f`。
 
 | 项目 | 1 号电机 | 2 号电机 |
 | --- | --- | --- |
-| 输出轴反馈角度 | −电机角度 ÷ 3 | 电机角度 |
-| 输出轴目标 30° 对应电机角度 | −90° | 30° |
+| 输出轴反馈角度 | 电机角度 ÷ 3 | −电机角度 |
+| 输出轴目标 30° 对应电机角度 | 90° | −30° |
 | 输出轴限位 | 0～45° | 0～45° |
 | 输出轴速度上限 | 1 rad/s | 3 rad/s |
 

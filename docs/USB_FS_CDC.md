@@ -1,13 +1,15 @@
 # USB 2.0 FS CDC 回显
 
+`Debug` / `Release` 现在支持 [USB 双电机控制](USB_MOTOR_CONTROL.md)。本页回显操作须使用 `Echo` 固件。
+
 `Echo` 固件现在支持 USB CDC 和 USART1 两条独立的原样回显通道。
 USB 接收到的二进制字节按顺序原样返回，不增加换行，不解析电机命令。
 本版跳过电机启动和 CAN 控制。`Debug` / `Release` 电机版不启用 USB 回显。
 
 ## CubeMX 与实际代码
 
-配置已写入 `DogH7.ioc`。本次在工程副本中运行 CubeMX 6.16 重新生成，
-确认 `main.c`、`usbd_conf.c` 和 `usbd_cdc_if.c` 与当前工程相同。
+硬件配置已写入 `DogH7.ioc`，此前已在工程副本中经 CubeMX 6.16 重新生成验证。
+新增 USB 电机控制保持该配置，应用回调按 `DOGH7_ECHO_DEMO` 区分控制与回显。
 应用回调写在 USER CODE 区域，独立缓冲模块由顶层 CMake 加入。
 CubeMX 界面若此前已经打开此工程，请关闭旧视图后重新打开工程根目录的 `DogH7.ioc`，
 以读取磁盘上的最新配置，避免旧视图保存时覆盖修改。
@@ -79,8 +81,8 @@ USB PHY 的 VDD33USB 需按开发板原理图正常供电。
 ./scripts/flash.sh Echo
 ```
 
-也可以继续使用 VS Code 的 `Debug with OpenOCD` 或 `USB and Serial Echo with OpenOCD`，按 F5。
-两个入口仍使用 `build/Echo/DogH7.elf`，包含 USB 和 USART1 两个通信通道的回显。
+VS Code 请选择 `USB and Serial Echo with OpenOCD`，按 F5，运行 `build/Echo/DogH7.elf`。
+`Debug with OpenOCD` 已改为 USB 电机控制，不用于原样回显。
 连接正确且枚举成功后，Linux 通常会出现 `/dev/ttyACM0`，USB ID 为 `0483:5740`。
 设备编号可能变化，以系统实际识别结果为准。
 
@@ -174,7 +176,7 @@ HSE 25 MHz、CPU 400 MHz、PLL1Q 80 MHz 和 USB PLL3Q 48 MHz 保持原值，
 USB 的 CPU 休眠时钟修复仍在 `usbd_conf.c` 的 USER CODE 区域。
 
 CMake 回显开关已改为 `DOGH7_ECHO_DEMO`，`Echo` preset 开启，`Debug` / `Release` 关闭。
-VS Code 的 `Debug with OpenOCD` 和 `USB and Serial Echo with OpenOCD` 使用 Echo 固件。
+VS Code 当前仅 `USB and Serial Echo with OpenOCD` 使用 Echo 固件；默认 Debug 入口为 USB 电机控制。
 USB 回显与串口回显互相独立；每条通道的数据只返回到原通道。
 
 本次移除后的检查结果：

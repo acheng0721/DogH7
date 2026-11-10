@@ -29,15 +29,18 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
+#include "motor_command.h"
 #if DOGH7_ECHO_DEMO
 #include "serial_echo_demo.h"
 #include "usb_echo_demo.h"
+#else
+#include "usb_motor.h"
 #endif
 
 /*
  * 工程功能概览：
  * 1. Echo 固件通过 USB CDC 和 USART1 原样回显，不启动电机；
- * 2. 主循环以 5 ms 周期生成 Motorevo MIT 控制量；
+ * 2. 电机固件通过 USB CDC 接收双电机指令，5 ms 周期生成 MIT 控制量；
  * 3. 两台电机的控制量放入同一个 ID=0x20、DLC=64 的 CAN FD 广播帧；
  * 4. 接收电机反馈，用于角度限位、故障诊断和 CAN 超时恢复。
  */
@@ -61,11 +64,11 @@
 #define MOTOR_BROADCAST_ID          (0x20U)
 #define MOTOR_BROADCAST_FRAME_SIZE  (64U)
 
-/* 外接减速倍率使用正数；方向系数为 +1 同向、-1 反向。 */
+/* 两台输出轴均按用户观察的顺时针为正；倍率取正，方向在控制和反馈中统一换算。 */
 #define MOTOR1_GEAR_RATIO           (3.0f) /* 电机转 3 圈，输出轴转 1 圈 */
 #define MOTOR2_GEAR_RATIO           (1.0f)
-#define MOTOR1_DIRECTION            (-1.0f) /* A 电机反向，保留 3 倍减速 */
-#define MOTOR2_DIRECTION            ( 1.0f)
+#define MOTOR1_DIRECTION            ( 1.0f) /* A 顺时针为正，保留 3 倍减速 */
+#define MOTOR2_DIRECTION            (-1.0f) /* B 顺时针为正 */
 
 /*
  * CAN 通信参数映射范围，必须与电机上位机中保存的参数完全一致。
@@ -122,6 +125,8 @@
 #define MOTOR_FEEDBACK_FRESH_MS         (50U)   /* 角度显示和故障恢复只使用近期反馈 */
 #define MOTOR_RECOVERY_ENABLE_DELAY_MS  (10U)   /* 清错后非阻塞等待再使能 */
 #define MOTOR_BUS_OFF_RETRY_MS          (20U)
+#define MOTOR_USB_FEEDBACK_PERIOD_MS    (20U) /* 50 Hz 输出两台电机解包后的完整反馈 */
+#define MOTOR_USB_FRAME_TIMEOUT_MS      (100U)
 
 
 /* USER CODE END PD */
@@ -238,6 +243,16 @@ static uint8_t motor_startup_id;
 /* 控制调度器每 5 ms 读取一次输出轴目标。 */
 static uint32_t motor_last_position_update_tick;
 
+#if !DOGH7_ECHO_DEMO
+static MotorCommandParser motor_usb_parser;
+static uint32_t motor_usb_session, motor_usb_last_byte_tick;
+static uint32_t motor_usb_next_feedback_tick;
+static uint8_t motor_usb_connected;
+static uint8_t motor_usb_ready;
+static uint8_t motor_usb_control_started; /* 首条有效运动命令前保持零刚度，不自动回零。 */
+static uint8_t motor_usb_motion_active;
+#endif
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -284,6 +299,11 @@ static void Motorevo_ServiceFaultRecovery(uint32_t now);
 static void Motorevo_ServiceFdcan(uint32_t now);
 static HAL_StatusTypeDef Motorevo_RestartFdcan(void);
 
+
+#if !DOGH7_ECHO_DEMO
+static void Motorevo_ServiceUsb(uint32_t now);
+static void Motorevo_ReportFeedback(uint32_t now);
+#endif
 
 /* USER CODE END PFP */
 
@@ -382,6 +402,13 @@ int main(void)
 
   motor_last_position_update_tick = HAL_GetTick();
   motor_next_control_tick = motor_last_position_update_tick;
+#if !DOGH7_ECHO_DEMO
+  /* 丢弃电机初始化期间排队的运动指令，电脑应等待角度回传后再控制。 */
+  UsbMotor_DiscardInput();
+  motor_usb_session = UsbMotor_Session();
+  motor_usb_ready = 1U;
+  motor_usb_next_feedback_tick = motor_last_position_update_tick;
+#endif
 
   /* USER CODE END 2 */
 
@@ -396,6 +423,9 @@ int main(void)
     Motorevo_ServiceFdcan(now);
     Motorevo_ServiceFaultRecovery(now);
     now = HAL_GetTick();
+#if !DOGH7_ECHO_DEMO
+    Motorevo_ServiceUsb(now);
+#endif
 
     if ((int32_t)(now - motor_next_control_tick) >= 0)
     {
@@ -753,6 +783,9 @@ static HAL_StatusTypeDef Motorevo_SetControlModeMit(uint8_t motor_id)
       }
     }
 
+#if !DOGH7_ECHO_DEMO
+    Motorevo_ServiceUsb(HAL_GetTick());
+#endif
     HAL_Delay(1);
   }
 
@@ -928,6 +961,9 @@ static void Motorevo_DelayWithFeedback(uint32_t delay_ms)
   while ((uint32_t)(HAL_GetTick() - start) < delay_ms)
   {
     Motorevo_DrainRxFifo();
+#if !DOGH7_ECHO_DEMO
+    Motorevo_ServiceUsb(HAL_GetTick());
+#endif
     HAL_Delay(1U);
   }
 }
@@ -1098,6 +1134,9 @@ static void Motorevo_RunControlCycle(uint32_t now)
       /* Motor ID 从 1 开始，因此 ID=n 对应广播帧中的第 n 个 8 字节槽位。 */
       uint32_t slot_offset = ((uint32_t)motor->id - 1U) * 8U;
 
+#if !DOGH7_ECHO_DEMO
+      if (motor_usb_control_started == 0U) continue;
+#endif
       Motorevo_RunMotorControl(motor,
                                now,
                                position_dt,
@@ -1223,6 +1262,214 @@ static void Motorevo_ServiceFaultRecovery(uint32_t now)
     }
   }
 }
+
+#if !DOGH7_ECHO_DEMO
+static int Motorevo_HasFreshFeedback(uint32_t now)
+{
+  for (uint8_t i = 0U; i < MOTOR_COUNT; i++)
+    if (motor_states[i].feedback_seen == 0U ||
+        (uint32_t)(now - motor_states[i].last_feedback_tick) > MOTOR_FEEDBACK_FRESH_MS ||
+        (motor_states[i].feedback_status & MOTOR_FAULT_STATUS_MASK) != 0U) return 0;
+  return 1;
+}
+
+static void Motorevo_HoldPosition(uint32_t now)
+{
+  for (uint8_t i = 0U; i < MOTOR_COUNT; i++)
+  {
+    MotorState_t *motor = &motor_states[i];
+    float hold = motor->command_position_rad;
+    if (motor->feedback_seen != 0U &&
+        (uint32_t)(now - motor->last_feedback_tick) <= MOTOR_FEEDBACK_FRESH_MS)
+      hold = motor->feedback_position_rad;
+    hold = Motorevo_Clamp(hold, MOTOR_POSITION_LIMIT_MIN_RAD, MOTOR_POSITION_LIMIT_MAX_RAD);
+    motor->velocity_mode = 0U;
+    motor->velocity_command_rad_s = 0.0f;
+    motor->target_position_rad = motor->command_position_rad = hold;
+    motor->target_position_deg = hold * MOTOR_RAD_TO_DEG;
+  }
+  motor_usb_motion_active = 0U;
+}
+
+static void Motorevo_FormatFeedbackValue(char *text, size_t capacity,
+                                          float value, unsigned decimals)
+{
+  unsigned long scale = decimals == 2U ? 100UL : 1000UL;
+  long rounded = (long)(value * (float)scale + (value < 0.0f ? -0.5f : 0.5f));
+  unsigned long magnitude = (unsigned long)(rounded < 0 ? -rounded : rounded);
+  (void)snprintf(text, capacity, "%c%lu.%0*lu", rounded < 0 ? '-' : '+',
+                 magnitude / scale, (int)decimals, magnitude % scale);
+}
+
+static void Motorevo_FormatFaults(uint16_t status, char *text, size_t capacity)
+{
+  static const struct { uint16_t mask; const char *name; } faults[] =
+  {
+    {1U << 1, "BUS_OVERVOLT"},
+    {1U << 2, "PHASE_OVERCURRENT"},
+    {1U << 3, "WINDING_OVERTEMP"},
+    {1U << 4, "OVERSPEED"},
+    {1U << 8, "STALL"},
+    {1U << 10, "DRIVER_OVERTEMP"},
+    {1U << 11, "BUS_UNDERVOLT"},
+    {1U << 12, "POS_LIMIT"},
+    {1U << 13, "CAN_TIMEOUT"}
+  };
+  size_t used = 0U;
+  if (capacity == 0U) return;
+  text[0] = '\0';
+  for (size_t i = 0U; i < sizeof(faults) / sizeof(faults[0]); i++)
+  {
+    if ((status & faults[i].mask) == 0U) continue;
+    int n = snprintf(text + used, capacity - used, "%s%s", used == 0U ? "" : "|", faults[i].name);
+    if (n < 0 || (size_t)n >= capacity - used) return;
+    used += (size_t)n;
+  }
+  if (used == 0U) (void)snprintf(text, capacity, "NONE");
+}
+
+static void Motorevo_ReportFeedback(uint32_t now)
+{
+  if (!UsbMotor_Connected()) return;
+  char message[768];
+  size_t used = 0U;
+  for (uint8_t i = 0U; i < MOTOR_COUNT; i++)
+  {
+    const MotorState_t *motor = &motor_states[i];
+    uint32_t age = now - motor->last_feedback_tick;
+    int n;
+    if (motor->feedback_seen == 0U)
+      n = snprintf(message + used, sizeof(message) - used,
+                    "[%lu ms] %c(id=%u) NO_DATA\r\n",
+                    (unsigned long)now, 'A' + i, (unsigned)motor->id);
+    else if (age > MOTOR_FEEDBACK_FRESH_MS)
+      n = snprintf(message + used, sizeof(message) - used,
+                    "[%lu ms] %c(id=%u) STALE | age=%lu ms\r\n",
+                    (unsigned long)now, 'A' + i, (unsigned)motor->id, (unsigned long)age);
+    else
+    {
+      char angle[24], speed[24], torque[24], faults[160];
+      uint16_t status = motor->feedback_status;
+      Motorevo_FormatFeedbackValue(angle, sizeof(angle), motor->feedback_position_rad * MOTOR_RAD_TO_DEG, 2U);
+      Motorevo_FormatFeedbackValue(speed, sizeof(speed), motor->feedback_velocity_rad_s, 3U);
+      /* Native motor-side torque: do not apply external gearing or output direction. */
+      Motorevo_FormatFeedbackValue(torque, sizeof(torque), motor->feedback_torque_nm, 3U);
+      Motorevo_FormatFaults(status, faults, sizeof(faults));
+      n = snprintf(message + used, sizeof(message) - used,
+                    "[%lu ms] %c(id=%u) angle=%s deg | speed=%s rad/s | torque_motor=%s Nm"
+                    " | temp=%d C | enabled=%s | status=0x%04X | faults=%s | age=%lu ms\r\n",
+                    (unsigned long)now, 'A' + i, (unsigned)motor->id, angle, speed, torque,
+                    (int)motor->feedback_temperature_c, (status & 1U) != 0U ? "ON" : "OFF",
+                    (unsigned)status, faults, (unsigned long)age);
+    }
+    if (n < 0 || (size_t)n >= sizeof(message) - used) return;
+    used += (size_t)n;
+  }
+  /* A/B share the same report timestamp; enqueue both lines atomically, never wait for USB. */
+  (void)UsbMotor_Send(message, (uint32_t)used);
+}
+
+static void Motorevo_UsbError(const char *message)
+{
+  (void)UsbMotor_Send(message, (uint32_t)strlen(message));
+}
+
+static void Motorevo_ApplyUsbCommand(const MotorCommand *command, uint32_t now)
+{
+  if (command->kind == MOTOR_COMMAND_QUERY) { Motorevo_ReportFeedback(now); return; }
+  if (command->kind == MOTOR_COMMAND_STOP)
+  {
+    Motorevo_HoldPosition(now);
+    Motorevo_ReportFeedback(now);
+    return;
+  }
+  if (motor_usb_ready == 0U)
+  { Motorevo_UsbError("ERR NOT_READY\r\n"); return; }
+  float a = command->a, b = command->b;
+  /* Validate both motors before changing either: no partial application. */
+  if ((command->kind == MOTOR_COMMAND_POSITION &&
+       (!(a >= 0.0f && a <= 45.0f) || !(b >= 0.0f && b <= 45.0f))) ||
+      (command->kind == MOTOR_COMMAND_VELOCITY &&
+       (!(a >= -MOTOR_VELOCITY_LIMIT_RAD_S / MOTOR1_GEAR_RATIO &&
+          a <= MOTOR_VELOCITY_LIMIT_RAD_S / MOTOR1_GEAR_RATIO) ||
+        !(b >= -MOTOR_VELOCITY_LIMIT_RAD_S / MOTOR2_GEAR_RATIO &&
+          b <= MOTOR_VELOCITY_LIMIT_RAD_S / MOTOR2_GEAR_RATIO))))
+  { Motorevo_UsbError("ERR RANGE\r\n"); return; }
+  if (!Motorevo_HasFreshFeedback(now))
+  { Motorevo_UsbError("ERR FEEDBACK\r\n"); return; }
+
+  float values[MOTOR_COUNT] = {a, b};
+  for (uint8_t i = 0U; i < MOTOR_COUNT; i++)
+  {
+    MotorState_t *motor = &motor_states[i];
+    if (motor_usb_motion_active == 0U ||
+        (command->kind == MOTOR_COMMAND_VELOCITY && motor->velocity_mode == 0U))
+    {
+      float position = Motorevo_Clamp(motor->feedback_position_rad,
+                                       MOTOR_POSITION_LIMIT_MIN_RAD, MOTOR_POSITION_LIMIT_MAX_RAD);
+      motor->command_position_rad = motor->target_position_rad = position;
+      motor->target_position_deg = position * MOTOR_RAD_TO_DEG;
+    }
+    /* 速度目标保持有效，由 5 ms 控制周期持续积分；不依赖 USB 重发频率。 */
+    motor->velocity_mode = command->kind == MOTOR_COMMAND_VELOCITY;
+    motor->velocity_command_rad_s = motor->velocity_mode ? values[i] : 0.0f;
+    if (motor->velocity_mode == 0U)
+    {
+      motor->target_position_deg = values[i];
+      motor->target_position_rad = values[i] * MOTOR_DEG_TO_RAD;
+    }
+  }
+  motor_usb_control_started = motor_usb_motion_active = 1U;
+  Motorevo_ReportFeedback(now);
+}
+
+static void Motorevo_ServiceUsb(uint32_t now)
+{
+  UsbMotor_Service();
+  int connected = UsbMotor_Connected();
+  if (motor_usb_session != UsbMotor_Session() || (motor_usb_connected != 0U && !connected))
+  {
+    Motorevo_HoldPosition(now);
+    MotorCommand_Reset(&motor_usb_parser);
+    UsbMotor_DiscardInput();
+    motor_usb_session = UsbMotor_Session();
+  }
+  motor_usb_connected = (uint8_t)connected;
+  if (motor_usb_motion_active != 0U)
+  {
+    if (!connected || !Motorevo_HasFreshFeedback(now))
+    {
+      Motorevo_HoldPosition(now);
+      if (connected) Motorevo_UsbError("ERR FEEDBACK\r\n");
+    }
+  }
+  if (!connected) return;
+  if ((int32_t)(now - motor_usb_next_feedback_tick) >= 0)
+  {
+    Motorevo_ReportFeedback(now);
+    motor_usb_next_feedback_tick = now + MOTOR_USB_FEEDBACK_PERIOD_MS;
+  }
+  if ((motor_usb_parser.length != 0U || motor_usb_parser.discard != 0U) &&
+      (uint32_t)(now - motor_usb_last_byte_tick) >= MOTOR_USB_FRAME_TIMEOUT_MS)
+  {
+    MotorCommand_Reset(&motor_usb_parser);
+    Motorevo_UsbError("ERR FRAME_TIMEOUT\r\n");
+  }
+  uint8_t data[256];
+  uint32_t session;
+  uint32_t length = UsbMotor_Read(data, sizeof(data), &session);
+  if (session != motor_usb_session) return;
+  for (uint32_t i = 0U; i < length; i++)
+  {
+    MotorCommand command;
+    MotorParseResult result = MotorCommand_Feed(&motor_usb_parser, data[i], &command);
+    motor_usb_last_byte_tick = now;
+    if (session != UsbMotor_Session() || !UsbMotor_Connected()) break;
+    if (result == MOTOR_PARSE_READY) Motorevo_ApplyUsbCommand(&command, now);
+    else if (result == MOTOR_PARSE_ERROR) Motorevo_UsbError("ERR FORMAT\r\n");
+  }
+}
+#endif
 
 /* USER CODE END 4 */
 

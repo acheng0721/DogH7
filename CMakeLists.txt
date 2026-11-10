@@ -50,6 +50,11 @@ if(DOGH7_ECHO_DEMO)
         Core/Src/usb_echo_demo.c
     )
     message(STATUS "USART1 and USB CDC echo enabled: motor startup and control are bypassed")
+else()
+    target_sources(${CMAKE_PROJECT_NAME} PRIVATE
+        Core/Src/usb_motor.c
+        Core/Src/motor_command.c
+    )
 endif()
 
 # Add include paths

@@ -25,6 +25,8 @@
 #include <string.h>
 #if DOGH7_ECHO_DEMO
 #include "usb_echo_demo.h"
+#else
+#include "usb_motor.h"
 #endif
 
 /* USER CODE END INCLUDE */
@@ -163,6 +165,8 @@ static int8_t CDC_Init_FS(void)
   USBD_CDC_SetRxBuffer(&hUsbDeviceFS, UserRxBufferFS);
 #if DOGH7_ECHO_DEMO
   UsbEcho_Configure(UserRxBufferFS);
+#else
+  UsbMotor_Configure(UserRxBufferFS);
 #endif
   return (USBD_OK);
   /* USER CODE END 3 */
@@ -177,6 +181,8 @@ static int8_t CDC_DeInit_FS(void)
   /* USER CODE BEGIN 4 */
 #if DOGH7_ECHO_DEMO
   UsbEcho_Deconfigure();
+#else
+  UsbMotor_Deconfigure();
 #endif
   return (USBD_OK);
   /* USER CODE END 4 */
@@ -278,8 +284,7 @@ static int8_t CDC_Receive_FS(uint8_t* Buf, uint32_t *Len)
 #if DOGH7_ECHO_DEMO
   UsbEcho_Receive(Buf, *Len);
 #else
-  USBD_CDC_SetRxBuffer(&hUsbDeviceFS, &Buf[0]);
-  USBD_CDC_ReceivePacket(&hUsbDeviceFS);
+  UsbMotor_Receive(Buf, *Len);
 #endif
   return (USBD_OK);
   /* USER CODE END 6 */
@@ -330,6 +335,8 @@ static int8_t CDC_TransmitCplt_FS(uint8_t *Buf, uint32_t *Len, uint8_t epnum)
   /* USER CODE BEGIN 13 */
 #if DOGH7_ECHO_DEMO
   UsbEcho_TransmitComplete();
+#else
+  UsbMotor_TransmitComplete();
 #endif
   UNUSED(Buf);
   UNUSED(Len);

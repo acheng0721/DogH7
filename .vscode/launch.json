@@ -2,6 +2,41 @@
     "version": "0.2.0",
     "configurations": [
         {
+            "name": "Debug with OpenOCD",
+            "cwd": "${workspaceFolder}",
+            "executable": "${workspaceFolder}/build/Debug/DogH7.elf",
+            "request": "launch",
+            "type": "cortex-debug",
+            "servertype": "openocd",
+            "device": "STM32H743ZI",
+            "serverpath": "${env:HOME}/.local/share/dogh7-tools/bin/openocd",
+            "gdbPath": "${env:HOME}/.local/share/dogh7-tools/bin/gdb-multiarch",
+            "armToolchainPath": "${env:HOME}/.local/share/dogh7-tools/bin",
+            "configFiles": [
+                "${workspaceFolder}/openocd.cfg"
+            ],
+            "preLaunchTask": "build",
+            "runToEntryPoint": "",
+            "breakAfterReset": false
+        },
+        {
+            "name": "USB Motor control with OpenOCD",
+            "cwd": "${workspaceFolder}",
+            "executable": "${workspaceFolder}/build/Debug/DogH7.elf",
+            "request": "launch",
+            "type": "cortex-debug",
+            "servertype": "openocd",
+            "device": "STM32H743ZI",
+            "serverpath": "${env:HOME}/.local/share/dogh7-tools/bin/openocd",
+            "gdbPath": "${env:HOME}/.local/share/dogh7-tools/bin/gdb-multiarch",
+            "armToolchainPath": "${env:HOME}/.local/share/dogh7-tools/bin",
+            "configFiles": [
+                "${workspaceFolder}/openocd.cfg"
+            ],
+            "preLaunchTask": "build",
+            "runToEntryPoint": ""
+        },
+        {
             "name": "USB and Serial Echo with OpenOCD",
             "cwd": "${workspaceFolder}",
             "executable": "${workspaceFolder}/build/Echo/DogH7.elf",
@@ -18,41 +53,6 @@
             "preLaunchTask": "Build USB and Serial Echo",
             "runToEntryPoint": "",
             "breakAfterReset": false
-        },
-        {
-            "name": "Debug with OpenOCD",
-            "cwd": "${workspaceFolder}",
-            "executable": "${workspaceFolder}/build/Echo/DogH7.elf",
-            "request": "launch",
-            "type": "cortex-debug",
-            "servertype": "openocd",
-            "device": "STM32H743ZI",
-            "serverpath": "${env:HOME}/.local/share/dogh7-tools/bin/openocd",
-            "gdbPath": "${env:HOME}/.local/share/dogh7-tools/bin/gdb-multiarch",
-            "armToolchainPath": "${env:HOME}/.local/share/dogh7-tools/bin",
-            "configFiles": [
-                "${workspaceFolder}/openocd.cfg"
-            ],
-            "preLaunchTask": "Build USB and Serial Echo",
-            "runToEntryPoint": "",
-            "breakAfterReset": false
-        },
-        {
-            "name": "Motor control with OpenOCD",
-            "cwd": "${workspaceFolder}",
-            "executable": "${workspaceFolder}/build/Debug/DogH7.elf",
-            "request": "launch",
-            "type": "cortex-debug",
-            "servertype": "openocd",
-            "device": "STM32H743ZI",
-            "serverpath": "${env:HOME}/.local/share/dogh7-tools/bin/openocd",
-            "gdbPath": "${env:HOME}/.local/share/dogh7-tools/bin/gdb-multiarch",
-            "armToolchainPath": "${env:HOME}/.local/share/dogh7-tools/bin",
-            "configFiles": [
-                "${workspaceFolder}/openocd.cfg"
-            ],
-            "preLaunchTask": "build",
-            "runToEntryPoint": "main"
         }
     ]
 }

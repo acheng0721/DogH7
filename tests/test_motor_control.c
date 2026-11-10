@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
+#include "motor_command.h"
 
 #include "motor_control_under_test.inc"
 
@@ -37,8 +38,8 @@ int main(void)
     motor_states[i].velocity_command_rad_s = 0.3f;
     Motorevo_RunMotorControl(&motor_states[i], tick, 0.005f, frames[i]);
   }
-  assert(fabsf(native_velocity(frames[0])+0.9f)<0.005f);
-  assert(fabsf(native_velocity(frames[1])-0.3f)<0.005f);
+  assert(fabsf(native_velocity(frames[0])-0.9f)<0.005f);
+  assert(fabsf(native_velocity(frames[1])+0.3f)<0.005f);
 
   for (unsigned i=0; i<2; i++)
   {
@@ -51,12 +52,16 @@ int main(void)
     for (unsigned i=0; i<2; i++)
       Motorevo_RunMotorControl(&motor_states[i], tick, 0.005f, frames[i]);
   }
-  assert(fabsf(native_position(frames[0])*MOTOR_RAD_TO_DEG+90)<0.03f);
-  assert(fabsf(native_position(frames[1])*MOTOR_RAD_TO_DEG-30)<0.03f);
-  feedback(0,-90,-0.9f); feedback(1,30,0.3f);
-  assert(fabsf(motor_states[0].feedback_position_rad*MOTOR_RAD_TO_DEG-30)<0.01f);
-  assert(fabsf(motor_states[1].feedback_position_rad*MOTOR_RAD_TO_DEG-30)<0.02f);
+  assert(fabsf(native_position(frames[0])*MOTOR_RAD_TO_DEG-90)<0.03f);
+  assert(fabsf(native_position(frames[1])*MOTOR_RAD_TO_DEG+30)<0.03f);
+  feedback(0,90,0.9f); feedback(1,-30,-0.3f);
+  /* Decoding a floor-quantized encoder value can differ by up to one raw LSB. */
+  float position_lsb_deg=(MOTOR_THETA_MAX-MOTOR_THETA_MIN)/65535.0f*MOTOR_RAD_TO_DEG;
+  for (unsigned i=0;i<2;i++)
+    assert(fabsf(motor_states[i].feedback_position_rad*MOTOR_RAD_TO_DEG-30)<
+           position_lsb_deg/motor_states[i].gear_ratio+0.0001f);
   assert(fabsf(motor_states[0].feedback_velocity_rad_s-0.3f)<0.005f);
+  assert(fabsf(motor_states[1].feedback_velocity_rad_s-0.3f)<0.005f);
   /* Both signed conversions remain within the output limits, including quantization. */
   for (unsigned index=0;index<2;index++)
     for (int angle=-10;angle<=55;angle++)

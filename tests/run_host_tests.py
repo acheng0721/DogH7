@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Check retained motor calculations and USB echo without hardware."""
+"""Check motor calculations, USB control and USB echo without hardware."""
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,3 +57,25 @@ with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
         str(ROOT / "USB_DEVICE/App/usbd_cdc_if.c"), "-o", str(usb_binary),
     ], check=True)
     subprocess.run([str(usb_binary)], check=True)
+
+    usb_functions = [
+        "Motorevo_HasFreshFeedback", "Motorevo_HoldPosition",
+        "Motorevo_FormatFeedbackValue", "Motorevo_FormatFaults", "Motorevo_ReportFeedback",
+        "Motorevo_UsbError", "Motorevo_ApplyUsbCommand", "Motorevo_ServiceUsb",
+    ]
+    (directory / "usb_motor_under_test.inc").write_text(
+        generated + "\n" + "\n".join(map(function, usb_functions)))
+    motor_binary = directory / "test_usb_motor"
+    subprocess.run([
+        "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+        "-Wno-unused-variable", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+        "-DDOGH7_ECHO_DEMO=0", "-I", str(ROOT / "tests/usb_mocks"),
+        "-I", str(ROOT / "tests/mocks"), "-I", str(ROOT / "Core/Inc"),
+        "-I", str(ROOT / "USB_DEVICE/App"), "-I", str(directory),
+        str(ROOT / "tests/test_usb_motor.c"), str(ROOT / "Core/Src/usb_motor.c"),
+        str(ROOT / "Core/Src/motor_command.c"), str(ROOT / "USB_DEVICE/App/usbd_cdc_if.c"),
+        "-lm", "-o", str(motor_binary),
+    ], check=True)
+    subprocess.run([str(motor_binary)], check=True)
+
+subprocess.run([sys.executable, "-B", str(ROOT / "tests/test_usb_motor_tool.py")], check=True)
