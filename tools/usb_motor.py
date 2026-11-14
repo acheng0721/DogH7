@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Control DogH7's two motors via native USB CDC; Python standard library only."""
+"""Control DogH7's three motors via native USB CDC; Python standard library only."""
 import argparse
 import glob
 import math
@@ -16,16 +16,16 @@ def validate(command):
     if command in ("SE", "QE"):
         return command
     decimal = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)"
-    match = re.fullmatch(rf"([LV])A({decimal})B({decimal})E", command)
+    match = re.fullmatch(rf"([LV])A({decimal})B({decimal})C({decimal})E", command)
     if not match or len(command) >= 64:
-        raise ValueError("命令格式：LA10B10E、VA0.3B0.3E、SE 或 QE")
-    a, b = map(float, match.group(2, 3))
-    if not all(map(math.isfinite, (a, b))):
+        raise ValueError("命令格式：LA10B10C10E、VA0.3B0.3C0.3E、SE 或 QE")
+    a, b, c = map(float, match.group(2, 3, 4))
+    if not all(map(math.isfinite, (a, b, c))):
         raise ValueError("数值必须有限")
-    if match[1] == "L" and not (0 <= a <= 45 and 0 <= b <= 45):
-        raise ValueError("A、B 角度范围均为 0～45 度")
-    if match[1] == "V" and not (-1 <= a <= 1 and -3 <= b <= 3):
-        raise ValueError("输出轴速度范围：A ±1 rad/s，B ±3 rad/s")
+    if match[1] == "L" and not all(0 <= value <= 45 for value in (a, b, c)):
+        raise ValueError("A、B、C 角度范围均为 0～45 度")
+    if match[1] == "V" and not (-1 <= a <= 1 and -3 <= b <= 3 and -3 <= c <= 3):
+        raise ValueError("输出轴速度范围：A ±1 rad/s，B/C ±3 rad/s")
     return command
 
 

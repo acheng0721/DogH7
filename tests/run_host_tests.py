@@ -37,6 +37,9 @@ with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
     directory = Path(directory)
     generated = section("PD") + section("PV") + "\n".join(map(function, names))
     (directory / "motor_control_under_test.inc").write_text(generated)
+    (directory / "motor_can_under_test.inc").write_text("\n".join(map(function, [
+        "Motorevo_TryStartup", "Motorevo_RunControlCycle", "Motorevo_ServiceFaultRecovery",
+    ])))
     binary = directory / "test_motor_control"
     subprocess.run([
         "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",

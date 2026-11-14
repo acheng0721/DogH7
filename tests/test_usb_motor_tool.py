@@ -16,9 +16,11 @@ from usb_motor import validate
 
 class UsbMotorToolTest(unittest.TestCase):
     def test_validation(self):
-        for command in ("LA0B45E", "VA-1B3E", "SE", "QE", "VA+.3B-.3E"):
+        for command in ("LA0B45C45E", "VA-1B3C3E", "VA1B-3C-3E", "SE", "QE", "VA+.3B-.3C-.3E"):
             self.assertEqual(validate(command), command)
-        for command in ("LA46B0E", "VA1.1B0E", "VAnanB0E", "LA1B2", "VA1e-2B0E"):
+        for command in ("LA46B0C0E", "VA1.1B0C0E", "VAnanB0E", "LA1B2", "VA1e-2B0E",
+                        "LA0B0C46E", "LA0B0C-0.1E", "VA0B0C3.1E", "VA0B0C-3.1E",
+                        "LA1B2E", "VA0B0E", "LA1B2CnanE"):
             with self.assertRaises(ValueError):
                 validate(command)
 
@@ -42,7 +44,8 @@ class UsbMotorToolTest(unittest.TestCase):
                     captured.extend(data)
                     # Only send a response after the command tool has set raw mode.
                     if b"E" in data:
-                        os.write(master, b"[1000 ms] A(id=1) angle=+5.00 deg | speed=+0.000 rad/s | torque_motor=+0.000 Nm | temp=25 C | enabled=ON | status=0x0001 | faults=NONE | age=0 ms\r\n")
+                        for label, motor_id in (("A",1),("B",2),("C",3)):
+                            os.write(master, f"[1000 ms] {label}(id={motor_id}) angle=+5.00 deg | speed=+0.000 rad/s | torque_motor=+0.000 Nm | temp=25 C | enabled=ON | status=0x0001 | faults=NONE | age=0 ms\r\n".encode())
                 if process.poll() is not None:
                     # Collect the final SE, written by the tool's finally block.
                     while select.select([master], [], [], .02)[0]:
@@ -51,6 +54,8 @@ class UsbMotorToolTest(unittest.TestCase):
             stdout, stderr = process.communicate(timeout=1)
             self.assertEqual(process.returncode, 0, stderr.decode())
             self.assertIn(b"A(id=1) angle=+5.00 deg", stdout)
+            self.assertIn(b"B(id=2) angle=+5.00 deg", stdout)
+            self.assertIn(b"C(id=3) angle=+5.00 deg", stdout)
             return bytes(captured)
         finally:
             if process.poll() is None:
@@ -61,14 +66,14 @@ class UsbMotorToolTest(unittest.TestCase):
 
     def test_query_and_position_sent_once(self):
         self.assertEqual(self.run_tool("QE"), b"QE")
-        self.assertEqual(self.run_tool("LA5B5E"), b"LA5B5E")
+        self.assertEqual(self.run_tool("LA5B5C5E"), b"LA5B5C5E")
 
     def test_velocity_sent_once_and_finishes_with_stop(self):
-        self.assertEqual(self.run_tool("VA0.3B0.3E"), b"VA0.3B0.3ESE")
+        self.assertEqual(self.run_tool("VA0.3B0.3C0.3E"), b"VA0.3B0.3C0.3ESE")
 
     def test_optional_velocity_repeat_finishes_with_stop(self):
-        sent = self.run_tool("VA0.3B0.3E", rate=20)
-        self.assertGreaterEqual(sent.count(b"VA0.3B0.3E"), 2)
+        sent = self.run_tool("VA0.3B0.3C0.3E", rate=20)
+        self.assertGreaterEqual(sent.count(b"VA0.3B0.3C0.3E"), 2)
         self.assertTrue(sent.endswith(b"SE"), sent)
 
 

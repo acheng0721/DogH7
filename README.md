@@ -14,7 +14,11 @@ STM32H743ZIT6 工程，使用 CMake + Ninja + Arm GNU Toolchain 编译，
 安装脚本使用 Ubuntu/Debian 的 APT 软件源，把编译器、newlib、Ninja、
 OpenOCD 和 GDB 安装到 `~/.local/share/dogh7-tools/`，无需 sudo。
 需要系统已有 CMake 3.22 或更新版本；其他发行版可自行安装同类工具。
-本机已经完成安装。若软件源索引过期，先执行 `sudo apt-get update`。
+若软件源索引过期，先执行 `sudo apt-get update`。
+
+本机环境于 2026-11-13 配置并验证：CMake 3.22.1、Arm GCC 10.3.1、
+Ninja 1.10.1、OpenOCD 0.11.0、GDB 12.1。Debug / Release / Echo 均编译通过，
+`python3 -B tests/run_host_tests.py` 全部通过。
 
 编译脚本和 CMake presets 会自动找到这些工具。若希望在终端直接调用工具：
 
@@ -60,15 +64,16 @@ cmake --build --preset CheckConnection  # 检查 ST-Link 和芯片连接
 
 配置完成后，`cmake --build --preset Flash` 也可以编译并烧录 Debug 固件。
 
-如果 USB 已识别 ST-Link，但 OpenOCD 提示访问权限不足，安装软件包自带的
-udev 规则，然后拔插 ST-Link：
+首次使用硬件前，执行以下命令安装 OpenOCD 的 ST-Link 规则及本工程
+USB CDC 串口（0483:5740）的 udev 规则。请使用普通用户执行，
+脚本会通过 sudo 请求本机密码；安装完成后拔插 ST-Link 和开发板 USB：
 
 ```bash
-sudo install -m 644 "$HOME/.local/share/dogh7-tools/lib/udev/rules.d/60-openocd.rules" /etc/udev/rules.d/60-openocd.rules
-sudo udevadm control --reload-rules
+./scripts/setup-usb.sh
 ```
 
-本机已有 ST-Link 的 udev 规则，当前用户的访问权限已验证。
+当前用户已属于 `plugdev` 组。本次配置尚未安装系统 udev 规则（需要 sudo 密码），
+且未检测到 ST-Link 或 `/dev/ttyACM*`，因此尚未验证实板连接、烧录和 USB 通信。
 
 ## VS Code
 
@@ -78,7 +83,7 @@ sudo udevadm control --reload-rules
 - “终端 → 运行任务 → Flash with OpenOCD”：编译并烧录。
 - “终端 → 运行任务 → Check ST-Link connection”：检查连接。
 - `F5`，选择 `Debug with OpenOCD` 或 `USB Motor control with OpenOCD`：
-  编译、下载并自动运行 USB 双电机控制固件，使用 `build/Debug/DogH7.elf`。
+  编译、下载并自动运行 USB 三电机控制固件，使用 `build/Debug/DogH7.elf`。
 - `USB Echo with OpenOCD`：下载 USB 原样回显固件，跳过电机控制。
 
 调试器使用上述用户目录中的 OpenOCD 和 GDB，无需填写 Windows 工具路径。
@@ -87,7 +92,7 @@ C/C++ 代码提示使用 `build/Debug/compile_commands.json`；首次打开先�
 
 ## USB 通信
 
-`Debug` / `Release` 通过 USB CDC 控制双电机，使用方法见下节。
+`Debug` / `Release` 通过 USB CDC 控制三电机，使用方法见下节。
 `Echo` 固件通过原生 USB 原样回显。收到什么字节，就返回相同字节，
 不追加消息前缀或换行，不解析电机命令，跳过电机启动与控制。
 
@@ -113,44 +118,49 @@ W5500 功能已移除：SPI1、PA5 / PA6 / PA7、PB0 / PB1 均已从 `DogH7.ioc`
 
 ## 电机代码与坐标
 
-`Debug` / `Release` 已接入 USB 双电机控制；`Echo` 仍只原样回显，不控制电机。
+`Debug` / `Release` 已接入 USB 三电机控制；`Echo` 仍只原样回显，不控制电机。
 首条有效运动命令前不会自动回零。电机初始化、CAN FD 广播、反馈、方向、减速比和限位继续使用原有实现。
 
 | USB 命令 | 含义 |
 | --- | --- |
-| `LA10B20E` | A 到 10°、B 到 20°，均为输出轴角度 |
-| `VA0.3B0.3E` | 两台输出轴速度 +0.3 rad/s，单次发送后持续执行到限位 |
+| `LA10B20C20E` | A 到 10°、B 到 20°、C 到 20°，均为输出轴角度 |
+| `VA0.3B0.3C0.3E` | 三台输出轴速度 +0.3 rad/s，单次发送后持续执行到限位 |
 | `SE` | 停止轨迹并保持位置，不失能 |
-| `QE` | 查询两台电机的完整反馈 |
+| `QE` | 查询三台电机的完整反馈 |
 
-正常每 20 ms 返回一组完整反馈，A/B 各一行：
+正常每 20 ms 返回一组完整反馈，A/B/C 各一行：
 
 ```text
 [12340 ms] A(id=1) angle=+30.00 deg | speed=+0.300 rad/s | torque_motor=+1.250 Nm | temp=25 C | enabled=ON | status=0x0001 | faults=NONE | age=0 ms
 [12340 ms] B(id=2) angle=+15.00 deg | speed=+0.300 rad/s | torque_motor=-0.500 Nm | temp=26 C | enabled=ON | status=0x0001 | faults=NONE | age=0 ms
+[12340 ms] C(id=3) angle=+20.00 deg | speed=+0.300 rad/s | torque_motor=-0.500 Nm | temp=26 C | enabled=ON | status=0x0001 | faults=NONE | age=0 ms
 ```
 
 以上是格式示例。角度和速度使用输出轴坐标，扭矩保留电机侧数值；故障位显示名称。
 未收到回包显示 `NO_DATA`，超过 50 ms 未更新显示 `STALE`。
 越界命令整条拒绝；速度命令保持有效，直到限位、停止命令或通信异常。
-详细说明和异常含义见 [USB 双电机控制](docs/USB_MOTOR_CONTROL.md)。
+详细说明和异常含义见 [USB 三电机控制](docs/USB_MOTOR_CONTROL.md)。
 
 ```bash
 ./scripts/flash.sh Debug
 python3 -B tools/usb_motor.py --device /dev/ttyACM0
-python3 -B tools/usb_motor.py --device /dev/ttyACM0 --command LA5B5E --seconds 3
+python3 -B tools/usb_motor.py --device /dev/ttyACM0 --command LA5B5C5E --seconds 3
 ```
 
-两台电机均以用户观察的顺时针为正方向：正速度顺时针转、反馈角度增加；负速度反之。
-A（1 号）保留外接 3 倍减速，B（2 号）没有额外减速。
+A/B 均以用户观察的顺时针为正方向，C 暂按与 B 相同的安装方向配置：正速度顺时针转、反馈角度增加；负速度反之。
+A（1 号）保留外接 3 倍减速，B（2 号）和 C（3 号）没有额外减速。
 `Core/Src/main.c` 中 A 使用 `MOTOR1_GEAR_RATIO=3.0f`、`MOTOR1_DIRECTION=1.0f`，
-B 使用 `MOTOR2_GEAR_RATIO=1.0f`、`MOTOR2_DIRECTION=-1.0f`。
+B 使用 `MOTOR2_GEAR_RATIO=1.0f`、`MOTOR2_DIRECTION=-1.0f`；
+C 默认 `MOTOR3_ID=3`、`MOTOR3_GEAR_RATIO=1.0f`、`MOTOR3_DIRECTION=-1.0f`。
+C 暂用与 B 相同的通信映射，需核对实机型号、方向及减速比。
+运动命令必须带齐 A/B/C；旧的仅含 A/B 的命令会返回 `ERR FORMAT`。
+三台均有近期无故障反馈后才接受运动，任一台掉线会停止全部轨迹。
 
-| 项目 | 1 号电机 | 2 号电机 |
-| --- | --- | --- |
-| 输出轴反馈角度 | 电机角度 ÷ 3 | −电机角度 |
-| 输出轴目标 30° 对应电机角度 | 90° | −30° |
-| 输出轴限位 | 0～45° | 0～45° |
-| 输出轴速度上限 | 1 rad/s | 3 rad/s |
+| 项目 | A（ID 1） | B（ID 2） | C（ID 3，暂定） |
+| --- | --- | --- | --- |
+| 输出轴反馈角度 | 电机角度 ÷ 3 | −电机角度 | −电机角度 |
+| 输出轴目标 30° 对应电机角度 | 90° | −30° | −30° |
+| 输出轴限位 | 0～45° | 0～45° | 0～45° |
+| 输出轴速度上限 | 1 rad/s | 3 rad/s | 3 rad/s |
 
 零位沿用电机保存的机械零位，未额外设置偏移。

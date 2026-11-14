@@ -5,12 +5,12 @@
 
 typedef enum { MOTOR_COMMAND_POSITION, MOTOR_COMMAND_VELOCITY,
                MOTOR_COMMAND_STOP, MOTOR_COMMAND_QUERY } MotorCommandKind;
-typedef struct { MotorCommandKind kind; float a; float b; } MotorCommand;
+typedef struct { MotorCommandKind kind; float a; float b; float c; } MotorCommand;
 typedef struct { char data[64]; uint8_t length; uint8_t discard; } MotorCommandParser;
 typedef enum { MOTOR_PARSE_NONE, MOTOR_PARSE_READY, MOTOR_PARSE_ERROR } MotorParseResult;
 
 void MotorCommand_Reset(MotorCommandParser *parser);
-/* Feed a CDC byte stream, not USB packets. E terminates each command. */
+/* CDC byte stream: L/V requires A, B, C in order; E terminates each command. */
 MotorParseResult MotorCommand_Feed(MotorCommandParser *parser, uint8_t byte,
                                   MotorCommand *command);
 

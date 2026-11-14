@@ -7,10 +7,102 @@
 #include <stdio.h>
 #include "motor_command.h"
 
+static HAL_StatusTypeDef Motorevo_SendFrame(uint16_t id, uint32_t length, const uint8_t *data);
+static HAL_StatusTypeDef Motorevo_Enable(uint8_t id);
+HAL_StatusTypeDef Motorevo_Disable(uint8_t id);
+static HAL_StatusTypeDef Motorevo_SetControlModeMit(uint8_t id);
+static HAL_StatusTypeDef Motorevo_ClearFault(uint8_t id);
+static int hfdcan1;
 #include "motor_control_under_test.inc"
+#include "motor_can_under_test.inc"
 
 static uint32_t tick;
 uint32_t HAL_GetTick(void) { return tick; }
+void HAL_Delay(uint32_t milliseconds) { tick += milliseconds; }
+uint32_t HAL_FDCAN_GetError(void *handle) { assert(handle == &hfdcan1); return 42U; }
+static uint8_t transmitted[64], operations[32], operation_count;
+static uint32_t transmissions;
+static HAL_StatusTypeDef tx_result;
+static uint8_t fail_mode_id, fail_enable_id;
+static HAL_StatusTypeDef Motorevo_SendFrame(uint16_t id, uint32_t length, const uint8_t *data)
+{
+  assert(id == 0x20 && length == FDCAN_DLC_BYTES_64);
+  memcpy(transmitted, data, sizeof(transmitted));
+  transmissions++;
+  return tx_result;
+}
+static void record(uint8_t operation, uint8_t id)
+{
+  assert(id >= 1 && id <= 3 && operation_count < sizeof(operations));
+  operations[operation_count++] = operation + id;
+}
+static HAL_StatusTypeDef Motorevo_Enable(uint8_t id)
+{ record(0x40,id); return id == fail_enable_id ? HAL_ERROR : HAL_OK; }
+HAL_StatusTypeDef Motorevo_Disable(uint8_t id)
+{ record(0x10,id); return HAL_OK; }
+static HAL_StatusTypeDef Motorevo_SetControlModeMit(uint8_t id)
+{ record(0x20,id); return id == fail_mode_id ? HAL_TIMEOUT : HAL_OK; }
+static HAL_StatusTypeDef Motorevo_ClearFault(uint8_t id)
+{ record(0x30,id); return HAL_OK; }
+
+static void test_three_motor_can(void)
+{
+  static const uint8_t expected_startup[] = {
+    0x11,0x21,0x12,0x22,0x13,0x23,0x31,0x41,0x32,0x42,0x33,0x43
+  };
+  assert(Motorevo_TryStartup() == HAL_OK);
+  assert(operation_count == sizeof(expected_startup));
+  assert(!memcmp(operations,expected_startup,sizeof(expected_startup)));
+  operation_count=0; fail_mode_id=3;
+  assert(Motorevo_TryStartup() == HAL_TIMEOUT);
+  assert(operation_count == 6); /* No motor enables before C's mode confirms. */
+  operation_count=0; fail_mode_id=0; fail_enable_id=3;
+  assert(Motorevo_TryStartup() == HAL_ERROR);
+  assert(operation_count == 15);
+  assert(operations[12]==0x11 && operations[13]==0x12 && operations[14]==0x13);
+  operation_count=0; fail_enable_id=0;
+
+  motor_usb_control_started=0;
+  Motorevo_RunControlCycle(tick);
+  static const uint8_t neutral[8]={0x7f,0xff,0x7f,0xf0,0,0,7,0xff};
+  for (unsigned slot=0;slot<8;slot++) assert(!memcmp(transmitted+slot*8,neutral,8));
+  motor_usb_control_started=1;
+  const float target[]={10,20,30};
+  for (unsigned i=0;i<MOTOR_COUNT;i++)
+  {
+    motor_states[i].target_position_rad=motor_states[i].command_position_rad=target[i]*MOTOR_DEG_TO_RAD;
+    motor_states[i].velocity_mode=0;
+  }
+  uint32_t before=transmissions;
+  Motorevo_RunControlCycle(tick+5);
+  assert(transmissions==before+1); /* Three axes still use exactly one frame. */
+  for (unsigned i=0;i<MOTOR_COUNT;i++)
+  {
+    uint8_t expected[8];
+    Motorevo_PackMit(target[i]*MOTOR_DEG_TO_RAD,0,MOTOR_MIT_KP,MOTOR_MIT_KD,0,&motor_states[i],expected);
+    assert(!memcmp(transmitted+(motor_states[i].id-1)*8,expected,8));
+  }
+  for (unsigned slot=3;slot<8;slot++) assert(!memcmp(transmitted+slot*8,neutral,8));
+  tx_result=HAL_BUSY;
+  Motorevo_RunControlCycle(tick+10);
+  assert(motor_control_tx_busy_count==1);
+  for (unsigned i=0;i<MOTOR_COUNT;i++) assert(motor_states[i].last_can_error==42);
+  tx_result=HAL_OK;
+
+  /* C's CAN timeout uses the same nonblocking clear/enable recovery. */
+  for (unsigned i=0;i<MOTOR_COUNT;i++)
+  {
+    motor_states[i].feedback_seen=1;
+    motor_states[i].last_feedback_tick=tick;
+    motor_states[i].feedback_status=1;
+  }
+  motor_states[2].feedback_status=MOTOR_CAN_TIMEOUT_FAULT_MASK;
+  Motorevo_ServiceFaultRecovery(tick);
+  assert(operation_count==1 && operations[0]==0x33);
+  Motorevo_ServiceFaultRecovery(tick+MOTOR_RECOVERY_ENABLE_DELAY_MS);
+  assert(operation_count==2 && operations[1]==0x43);
+  assert(motor_states[2].fault_recovery_count==1);
+}
 
 static float native_position(const uint8_t frame[8])
 {
@@ -31,8 +123,8 @@ static void feedback(unsigned index, float degrees, float velocity)
 
 int main(void)
 {
-  uint8_t frames[2][8];
-  for (unsigned i=0; i<2; i++)
+  uint8_t frames[MOTOR_COUNT][8];
+  for (unsigned i=0; i<MOTOR_COUNT; i++)
   {
     motor_states[i].velocity_mode = 1;
     motor_states[i].velocity_command_rad_s = 0.3f;
@@ -40,8 +132,9 @@ int main(void)
   }
   assert(fabsf(native_velocity(frames[0])-0.9f)<0.005f);
   assert(fabsf(native_velocity(frames[1])+0.3f)<0.005f);
+  assert(fabsf(native_velocity(frames[2])+0.3f)<0.005f);
 
-  for (unsigned i=0; i<2; i++)
+  for (unsigned i=0; i<MOTOR_COUNT; i++)
   {
     motor_states[i].velocity_mode = 0;
     motor_states[i].target_position_rad = 30.0f * MOTOR_DEG_TO_RAD;
@@ -49,21 +142,23 @@ int main(void)
   for (unsigned step=0; step<220; step++)
   {
     tick+=5;
-    for (unsigned i=0; i<2; i++)
+    for (unsigned i=0; i<MOTOR_COUNT; i++)
       Motorevo_RunMotorControl(&motor_states[i], tick, 0.005f, frames[i]);
   }
   assert(fabsf(native_position(frames[0])*MOTOR_RAD_TO_DEG-90)<0.03f);
   assert(fabsf(native_position(frames[1])*MOTOR_RAD_TO_DEG+30)<0.03f);
-  feedback(0,90,0.9f); feedback(1,-30,-0.3f);
+  assert(fabsf(native_position(frames[2])*MOTOR_RAD_TO_DEG+30)<0.03f);
+  feedback(0,90,0.9f); feedback(1,-30,-0.3f); feedback(2,-30,-0.3f);
   /* Decoding a floor-quantized encoder value can differ by up to one raw LSB. */
   float position_lsb_deg=(MOTOR_THETA_MAX-MOTOR_THETA_MIN)/65535.0f*MOTOR_RAD_TO_DEG;
-  for (unsigned i=0;i<2;i++)
+  for (unsigned i=0;i<MOTOR_COUNT;i++)
     assert(fabsf(motor_states[i].feedback_position_rad*MOTOR_RAD_TO_DEG-30)<
            position_lsb_deg/motor_states[i].gear_ratio+0.0001f);
   assert(fabsf(motor_states[0].feedback_velocity_rad_s-0.3f)<0.005f);
   assert(fabsf(motor_states[1].feedback_velocity_rad_s-0.3f)<0.005f);
+  assert(fabsf(motor_states[2].feedback_velocity_rad_s-0.3f)<0.005f);
   /* Both signed conversions remain within the output limits, including quantization. */
-  for (unsigned index=0;index<2;index++)
+  for (unsigned index=0;index<MOTOR_COUNT;index++)
     for (int angle=-10;angle<=55;angle++)
       for (int velocity=-1;velocity<=1;velocity++)
       {
@@ -74,6 +169,7 @@ int main(void)
         assert(fabsf(native_velocity(frames[index])-velocity*0.5f*m->gear_ratio*m->direction)<0.005f);
       }
 
-  puts("PASS: retained motor direction, gear ratio, limits, feedback and output limits.");
+  test_three_motor_can();
+  puts("PASS: three motor conversions, limits, CAN slots, startup confirmation and C timeout recovery.");
   return 0;
 }

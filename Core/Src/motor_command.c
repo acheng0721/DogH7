@@ -49,7 +49,8 @@ static int parse(const char *data, MotorCommand *command)
     result.kind = data[0] == 'L' ? MOTOR_COMMAND_POSITION : MOTOR_COMMAND_VELOCITY;
     const char *p = data + 1;
     if (*p++ != 'A' || !decimal(&p, &result.a)) return 0;
-    if (*p++ != 'B' || !decimal(&p, &result.b) || *p != '\0') return 0;
+    if (*p++ != 'B' || !decimal(&p, &result.b)) return 0;
+    if (*p++ != 'C' || !decimal(&p, &result.c) || *p != '\0') return 0;
   }
   *command = result;
   return 1;

@@ -38,8 +38,8 @@
 /*
  * 工程功能概览：
  * 1. Echo 固件通过 USB CDC 原样回显，不启动电机；
- * 2. 电机固件通过 USB CDC 接收双电机指令，5 ms 周期生成 MIT 控制量；
- * 3. 两台电机的控制量放入同一个 ID=0x20、DLC=64 的 CAN FD 广播帧；
+ * 2. 电机固件通过 USB CDC 接收三电机指令，5 ms 周期生成 MIT 控制量；
+ * 3. 三台电机的控制量放入同一个 ID=0x20、DLC=64 的 CAN FD 广播帧；
  * 4. 接收电机反馈，用于角度限位、故障诊断和 CAN 超时恢复。
  */
 
@@ -56,17 +56,20 @@
  * 电机节点 ID，对应电机参数表中的 Motor ID。
  * 广播帧有 8 个槽位，Motor ID 1~8 分别使用 Byte 0~7、8~15……56~63。
  */
-#define MOTOR_COUNT                 (2U)
+#define MOTOR_COUNT                 (3U)
 #define MOTOR1_ID                   (1U)
 #define MOTOR2_ID                   (2U)
+#define MOTOR3_ID                   (3U)
 #define MOTOR_BROADCAST_ID          (0x20U)
 #define MOTOR_BROADCAST_FRAME_SIZE  (64U)
 
-/* 两台输出轴均按用户观察的顺时针为正；倍率取正，方向在控制和反馈中统一换算。 */
+/* A/B 输出轴按用户观察的顺时针为正；C 默认沿用 B 方向；倍率取正，方向在控制和反馈中统一换算。 */
 #define MOTOR1_GEAR_RATIO           (3.0f) /* 电机转 3 圈，输出轴转 1 圈 */
 #define MOTOR2_GEAR_RATIO           (1.0f)
+#define MOTOR3_GEAR_RATIO           (1.0f) /* C 默认无额外减速，按实物调整 */
 #define MOTOR1_DIRECTION            ( 1.0f) /* A 顺时针为正，保留 3 倍减速 */
 #define MOTOR2_DIRECTION            (-1.0f) /* B 顺时针为正 */
+#define MOTOR3_DIRECTION            (-1.0f) /* C 暂按 B 安装方向，实机核对 */
 
 /*
  * CAN 通信参数映射范围，必须与电机上位机中保存的参数完全一致。
@@ -82,8 +85,10 @@
 #define MOTOR_KD_MAX                ( 50.0f)  /* 新型号 CAN COM Kd MAX */
 #define MOTOR1_TORQUE_MIN           (-50.0f)  /* 新型号 CAN COM Torque MIN，单位 Nm */
 #define MOTOR1_TORQUE_MAX           ( 50.0f)  /* 新型号 CAN COM Torque MAX，单位 Nm */
-#define MOTOR2_TORQUE_MIN           (-50.0f)  /* 两台电机为同一新型号，使用相同扭矩范围 */
-#define MOTOR2_TORQUE_MAX           ( 50.0f)  /* 两台电机为同一新型号，使用相同扭矩范围 */
+#define MOTOR2_TORQUE_MIN           (-50.0f)  /* 沿用现有新型号扭矩范围 */
+#define MOTOR2_TORQUE_MAX           ( 50.0f)  /* 沿用现有新型号扭矩范围 */
+#define MOTOR3_TORQUE_MIN           (-50.0f)  /* C 暂按同型号，须与电机保存的参数一致 */
+#define MOTOR3_TORQUE_MAX           ( 50.0f)
 
 /*
  * MIT（力位混合）模式控制参数。
@@ -123,7 +128,7 @@
 #define MOTOR_FEEDBACK_FRESH_MS         (50U)   /* 角度显示和故障恢复只使用近期反馈 */
 #define MOTOR_RECOVERY_ENABLE_DELAY_MS  (10U)   /* 清错后非阻塞等待再使能 */
 #define MOTOR_BUS_OFF_RETRY_MS          (20U)
-#define MOTOR_USB_FEEDBACK_PERIOD_MS    (20U) /* 50 Hz 输出两台电机解包后的完整反馈 */
+#define MOTOR_USB_FEEDBACK_PERIOD_MS    (20U) /* 50 Hz 输出三台电机解包后的完整反馈 */
 #define MOTOR_USB_FRAME_TIMEOUT_MS      (100U)
 
 
@@ -169,6 +174,15 @@ static const MotorevoRange_t motor2_range =
   MOTOR_KP_MIN, MOTOR_KP_MAX,
   MOTOR_KD_MIN, MOTOR_KD_MAX,
   MOTOR2_TORQUE_MIN, MOTOR2_TORQUE_MAX
+};
+
+static const MotorevoRange_t motor3_range =
+{
+  MOTOR_THETA_MIN, MOTOR_THETA_MAX,
+  MOTOR_VELOCITY_MIN, MOTOR_VELOCITY_MAX,
+  MOTOR_KP_MIN, MOTOR_KP_MAX,
+  MOTOR_KD_MIN, MOTOR_KD_MAX,
+  MOTOR3_TORQUE_MIN, MOTOR3_TORQUE_MAX
 };
 
 /*
@@ -222,6 +236,15 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .range = &motor2_range,
     .gear_ratio = MOTOR2_GEAR_RATIO,
     .direction = MOTOR2_DIRECTION,
+    .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
+    .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
+    .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
+  },
+  {
+    .id = MOTOR3_ID,
+    .range = &motor3_range,
+    .gear_ratio = MOTOR3_GEAR_RATIO,
+    .direction = MOTOR3_DIRECTION,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
     .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
@@ -365,7 +388,7 @@ int main(void)
     Error_Handler();
   }
 
-  /* 启动失败时重试通信；未确认两台电机的模式前不使能。 */
+  /* 启动失败时重试通信；未确认三台电机的模式前不使能。 */
   Motorevo_DelayWithFeedback(MOTOR_STARTUP_SETTLE_MS);
   for (;;)
   {
@@ -502,7 +525,7 @@ static HAL_StatusTypeDef Motorevo_TryStartup(void)
 {
   HAL_StatusTypeDef status;
 
-  /* 先确认全部电机的 MIT 模式，避免第二台未就绪时反复使能第一台。 */
+  /* 先确认全部电机的 MIT 模式，避免后续电机未就绪时反复使能前面的电机。 */
   for (uint8_t i = 0U; i < MOTOR_COUNT; i++)
   {
     motor_startup_id = motor_states[i].id;
@@ -823,7 +846,7 @@ static void Motorevo_ConfigRxFilter(void)
 {
   FDCAN_FilterTypeDef filter = {0};
 
-  /* 暂时接收所有标准帧，随后在软件中只解析两个电机的反馈 ID。 */
+  /* 暂时接收所有标准帧，随后在软件中只解析配置电机的反馈 ID。 */
   filter.IdType       = FDCAN_STANDARD_ID;
   filter.FilterIndex  = 0;
   filter.FilterType   = FDCAN_FILTER_MASK;
@@ -1285,7 +1308,7 @@ static void Motorevo_FormatFaults(uint16_t status, char *text, size_t capacity)
 static void Motorevo_ReportFeedback(uint32_t now)
 {
   if (!UsbMotor_Connected()) return;
-  char message[768];
+  char message[384U * MOTOR_COUNT];
   size_t used = 0U;
   for (uint8_t i = 0U; i < MOTOR_COUNT; i++)
   {
@@ -1319,7 +1342,7 @@ static void Motorevo_ReportFeedback(uint32_t now)
     if (n < 0 || (size_t)n >= sizeof(message) - used) return;
     used += (size_t)n;
   }
-  /* A/B share the same report timestamp; enqueue both lines atomically, never wait for USB. */
+  /* A/B/C share one timestamp; enqueue the complete report atomically, never wait for USB. */
   (void)UsbMotor_Send(message, (uint32_t)used);
 }
 
@@ -1339,20 +1362,27 @@ static void Motorevo_ApplyUsbCommand(const MotorCommand *command, uint32_t now)
   }
   if (motor_usb_ready == 0U)
   { Motorevo_UsbError("ERR NOT_READY\r\n"); return; }
-  float a = command->a, b = command->b;
-  /* Validate both motors before changing either: no partial application. */
-  if ((command->kind == MOTOR_COMMAND_POSITION &&
-       (!(a >= 0.0f && a <= 45.0f) || !(b >= 0.0f && b <= 45.0f))) ||
-      (command->kind == MOTOR_COMMAND_VELOCITY &&
-       (!(a >= -MOTOR_VELOCITY_LIMIT_RAD_S / MOTOR1_GEAR_RATIO &&
-          a <= MOTOR_VELOCITY_LIMIT_RAD_S / MOTOR1_GEAR_RATIO) ||
-        !(b >= -MOTOR_VELOCITY_LIMIT_RAD_S / MOTOR2_GEAR_RATIO &&
-          b <= MOTOR_VELOCITY_LIMIT_RAD_S / MOTOR2_GEAR_RATIO))))
-  { Motorevo_UsbError("ERR RANGE\r\n"); return; }
+  const float values[MOTOR_COUNT] = {command->a, command->b, command->c};
+  /* Validate all three motors before updating any target. */
+  for (uint8_t i = 0U; i < MOTOR_COUNT; i++)
+  {
+    float min_value, max_value;
+    if (command->kind == MOTOR_COMMAND_POSITION)
+    {
+      min_value = MOTOR_POSITION_LIMIT_MIN_RAD * MOTOR_RAD_TO_DEG;
+      max_value = MOTOR_POSITION_LIMIT_MAX_RAD * MOTOR_RAD_TO_DEG;
+    }
+    else
+    {
+      max_value = MOTOR_VELOCITY_LIMIT_RAD_S / motor_states[i].gear_ratio;
+      min_value = -max_value;
+    }
+    if (!(values[i] >= min_value && values[i] <= max_value))
+    { Motorevo_UsbError("ERR RANGE\r\n"); return; }
+  }
   if (!Motorevo_HasFreshFeedback(now))
   { Motorevo_UsbError("ERR FEEDBACK\r\n"); return; }
 
-  float values[MOTOR_COUNT] = {a, b};
   for (uint8_t i = 0U; i < MOTOR_COUNT; i++)
   {
     MotorState_t *motor = &motor_states[i];
