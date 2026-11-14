@@ -313,6 +313,54 @@ int main(void)
   tick+=500U; feedback(); service(); assert(motor_states[0].velocity_mode);
   command("SE");
 
+  /* Real L command -> trapezoid, in output-axis units for all three motors. */
+  output_length=0; output[0]=0;
+  feedback();
+  for (unsigned i=0;i<MOTOR_COUNT;i++) motor_states[i].feedback_position_rad=0;
+  command("SE"); command("LA10B10C10E");
+  advance_control(250);
+  for (unsigned i=0;i<MOTOR_COUNT;i++)
+  {
+    near(motor_states[i].command_position_rad,0.625f*MOTOR_DEG_TO_RAD);
+    near(motor_states[i].command_velocity_rad_s,5.0f*MOTOR_DEG_TO_RAD);
+  }
+  command("LA10B10C10E"); /* Identical retries must not restart the ramp. */
+  advance_control(1250);
+  for (unsigned i=0;i<MOTOR_COUNT;i++)
+  {
+    near(motor_states[i].command_position_rad,10*MOTOR_DEG_TO_RAD);
+    near(motor_states[i].command_velocity_rad_s,0);
+  }
+  output_length=0; output[0]=0;
+  command("LA20B20C20E"); advance_control(250);
+  float before_retarget=motor_states[0].command_position_rad;
+  command("LA0B0C0E");
+  near(motor_states[0].command_position_rad,before_retarget);
+  near(motor_states[0].command_velocity_rad_s,5*MOTOR_DEG_TO_RAD);
+  advance_control(250);
+  near(motor_states[0].command_velocity_rad_s,0); /* Brake before reversing. */
+  output_length=0; output[0]=0;
+  advance_control(2000);
+  for (unsigned i=0;i<MOTOR_COUNT;i++)
+  {
+    near(motor_states[i].command_position_rad,0);
+    near(motor_states[i].command_velocity_rad_s,0);
+  }
+  command("LA10B10C10E"); advance_control(250); command("SE");
+  for (unsigned i=0;i<MOTOR_COUNT;i++)
+  {
+    near(motor_states[i].command_velocity_rad_s,0);
+    assert(!motor_states[i].position_trajectory.valid);
+  }
+  command("LA20B20C20E"); advance_control(250);
+  tick+=MOTOR_FEEDBACK_FRESH_MS+1;
+  service(); /* Stale feedback cancels the trajectory; it cannot resume itself. */
+  for (unsigned i=0;i<MOTOR_COUNT;i++)
+  {
+    near(motor_states[i].command_velocity_rad_s,0);
+    assert(!motor_states[i].position_trajectory.valid);
+  }
+
   /* Fill RX while main is busy. OUT NAKs; draining resumes without lost bytes. */
   uint8_t block[64], readback[256]; memset(block,'x',64);
   for (unsigned i=0; i<16; i++) send_bytes(block,64);
