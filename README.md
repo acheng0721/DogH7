@@ -3,6 +3,24 @@
 STM32H743ZIT6 工程，使用 CMake + Ninja + Arm GNU Toolchain 编译，
 通过 ST-Link / SWD 和 OpenOCD 烧录。已在 Ubuntu 22.04 x86_64 上验证。
 
+## 上传工程
+
+本机已沿用原上传仓库的提交历史、远端地址和 `main` 分支。每次上传使用下面的固定流程，
+将提交说明改成自己填写的版本名称：
+
+```bash
+cd /home/acheng/STM32Code/DogH7
+git add -A
+git commit -m "自己填写的版本名称"
+GIT_ASKPASS= GIT_TERMINAL_PROMPT=1 git -c credential.helper= push origin main
+```
+
+最后一行会在终端请求 GitHub Username 和 Password；Username 填 GitHub 用户名，
+Password 填 Personal Access Token，输入 token 时不会显示字符。
+该命令为本次推送关闭凭据助手，不通过凭据助手读取或保存 token。
+没有文件修改或只需重试上传时，直接运行最后一行即可。
+`build/` 和 `DogH7-upload/` 不参与上传；仓库初始化、地址和分支配置无需重复执行。
+
 ## 安装 Linux 工具
 
 在工程根目录执行一次：

@@ -1,5 +1,6 @@
 ﻿
 build/
+/DogH7-upload/
 cmake-build-*/
 *.o
 *.elf
