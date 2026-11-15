@@ -102,16 +102,12 @@
 #define MOTOR_POSITION_LIMIT_MIN_RAD (0.0f) /* 外部输出轴的软件位置下限 */
 #define MOTOR_POSITION_LIMIT_MAX_RAD (45.0f * MOTOR_DEG_TO_RAD) /* 外部输出轴上限 45 度 */
 #define MOTOR_VELOCITY_LIMIT_RAD_S   ( 3.0f)  /* 电机侧速度上限；输出轴上限需除以减速比 */
-/* 位置模式独立的输出轴轨迹限制，不改变 V 命令的原速度范围。
- * 三台输出轴均为 12 deg/s、20 deg/s^2；A 在封包时自动乘外接减速比 3。
+/* L 命令以固定低速推进输出轴位置参考，不使用加减速规划。
+ * 三台输出轴均为 20 deg/s；A 在封包时自动乘外接减速比 3。
  */
-#define MOTOR1_POSITION_SPEED_DEG_S  (12.0f)
-#define MOTOR2_POSITION_SPEED_DEG_S  (12.0f)
-#define MOTOR3_POSITION_SPEED_DEG_S  (12.0f)
-#define MOTOR1_POSITION_ACCEL_DEG_S2 (20.0f)
-#define MOTOR2_POSITION_ACCEL_DEG_S2 (20.0f)
-#define MOTOR3_POSITION_ACCEL_DEG_S2 (20.0f)
-#define MOTOR_POSITION_PHASE_COUNT  (4U)      /* 可选刹停 + 加速 + 匀速 + 减速 */
+#define MOTOR1_POSITION_SPEED_DEG_S  (20.0f)
+#define MOTOR2_POSITION_SPEED_DEG_S  (20.0f)
+#define MOTOR3_POSITION_SPEED_DEG_S  (20.0f)
 #define MOTOR_MIT_KP                 (30.0f)  /* MIT 位置刚度，Nm/rad */
 #define MOTOR_MIT_KD                 ( 2.0f)  /* MIT 速度阻尼，Nm/(rad/s) */
 #define MOTOR_MIT_TORQUE             ( 0.0f)  /* MIT 前馈扭矩，Nm */
@@ -202,15 +198,6 @@ static const MotorevoRange_t motor3_range =
  */
 typedef struct
 {
-  float duration[MOTOR_POSITION_PHASE_COUNT];
-  float acceleration[MOTOR_POSITION_PHASE_COUNT];
-  float phase_position_rad, phase_velocity_rad_s, phase_elapsed_s;
-  float target_rad;
-  uint8_t phase, count, valid;
-} MotorPositionTrajectory_t;
-
-typedef struct
-{
   uint8_t id;                         /* 电机 CAN 节点 ID，同时决定广播槽位 */
   const MotorevoRange_t *range;       /* 该型号电机的 MIT 物理量映射范围 */
   float gear_ratio;                   /* 电机转角幅值 / 外部输出轴转角幅值 */
@@ -235,10 +222,8 @@ typedef struct
   volatile float velocity_command_rad_s; /* 输出轴目标速度 */
   volatile uint8_t velocity_mode; /* 0=位置模式，非 0=速度模式 */
   float command_position_rad;            /* 输出轴位置参考，封包时换算倍率和方向 */
-  float command_velocity_rad_s;          /* 输出轴速度参考，供 Watch 观察轨迹 */
+  float command_velocity_rad_s;          /* 输出轴速度参考，供 Watch 观察 */
   float position_speed_rad_s;            /* 位置模式输出轴速度上限 */
-  float position_accel_rad_s2;            /* 位置模式输出轴加/减速度上限 */
-  MotorPositionTrajectory_t position_trajectory;
   uint32_t next_enable_retry_tick;       /* CAN 超时故障允许再次清错的时刻 */
   uint32_t recovery_enable_tick;         /* 清错后允许重新使能的时刻 */
   uint8_t recovery_enable_pending;       /* 已清错，正在等待重新使能 */
@@ -252,7 +237,6 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .gear_ratio = MOTOR1_GEAR_RATIO,
     .direction = MOTOR1_DIRECTION,
     .position_speed_rad_s = MOTOR1_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
-    .position_accel_rad_s2 = MOTOR1_POSITION_ACCEL_DEG_S2 * MOTOR_DEG_TO_RAD,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
     .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
@@ -263,7 +247,6 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .gear_ratio = MOTOR2_GEAR_RATIO,
     .direction = MOTOR2_DIRECTION,
     .position_speed_rad_s = MOTOR2_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
-    .position_accel_rad_s2 = MOTOR2_POSITION_ACCEL_DEG_S2 * MOTOR_DEG_TO_RAD,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
     .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
@@ -274,7 +257,6 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .gear_ratio = MOTOR3_GEAR_RATIO,
     .direction = MOTOR3_DIRECTION,
     .position_speed_rad_s = MOTOR3_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
-    .position_accel_rad_s2 = MOTOR3_POSITION_ACCEL_DEG_S2 * MOTOR_DEG_TO_RAD,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
     .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
@@ -340,9 +322,8 @@ static void Motorevo_ProcessFeedbackFrame(const FDCAN_RxHeaderTypeDef *header,
                                            const uint8_t *data);
 static void Motorevo_DelayWithFeedback(uint32_t delay_ms);
 static void Motorevo_RunControlCycle(uint32_t now);
-static void Motorevo_ResetPositionTrajectory(MotorState_t *motor);
-static void Motorevo_PlanPositionTrajectory(MotorState_t *motor);
-static void Motorevo_StepPositionTrajectory(MotorState_t *motor, float dt);
+static void Motorevo_ResetPositionReference(MotorState_t *motor);
+static void Motorevo_StepPositionReference(MotorState_t *motor, float dt);
 static void Motorevo_RunMotorControl(MotorState_t *motor,
                                      uint32_t now,
                                      float position_dt,
@@ -991,107 +972,38 @@ static HAL_StatusTypeDef Motorevo_RestartFdcan(void)
   return HAL_FDCAN_Start(&hfdcan1);
 }
 
-/* SE、USB 会话变化及模式切换清理轨迹；这些停止操作优先于加速度限制。 */
-static void Motorevo_ResetPositionTrajectory(MotorState_t *motor)
+/* SE、USB 会话变化及模式切换取消速度参考。 */
+static void Motorevo_ResetPositionReference(MotorState_t *motor)
 {
-  memset(&motor->position_trajectory, 0, sizeof(motor->position_trajectory));
   motor->command_velocity_rad_s = 0.0f;
 }
 
-static void Motorevo_PlanPositionTrajectory(MotorState_t *motor)
+static void Motorevo_StepPositionReference(MotorState_t *motor, float dt)
 {
-  MotorPositionTrajectory_t *trajectory = &motor->position_trajectory;
-  float acceleration = motor->position_accel_rad_s2;
   float speed = Motorevo_Clamp(motor->position_speed_rad_s, 0.0f,
                                MOTOR_VELOCITY_LIMIT_RAD_S / motor->gear_ratio);
-  float position = motor->command_position_rad;
-  float velocity = motor->command_velocity_rad_s;
-  memset(trajectory, 0, sizeof(*trajectory));
-  trajectory->valid = 1U;
-  trajectory->target_rad = motor->target_position_rad;
-  trajectory->phase_position_rad = position;
-  trajectory->phase_velocity_rad_s = velocity;
+  motor->command_velocity_rad_s = 0.0f;
+  if (!(dt > 0.0f && speed > 0.0f)) return;
 
-  /* Invalid configuration must hold, never jump directly to a target. */
-  if (!(acceleration > 0.0f && speed > 0.0f))
-  {
-    trajectory->target_rad = position;
-    motor->command_velocity_rad_s = 0.0f;
-    return;
-  }
-
-  /* Retargeting preserves reference position/velocity: brake first, then plan
-   * a rest-to-rest move. Repeated identical L commands do not restart this plan.
+  /* Fixed-speed position slew: no acceleration, braking phase or brake-first
+   * retargeting. Only the last position step is shortened to hit the target.
    */
-  if (velocity != 0.0f)
+  float error = motor->target_position_rad - motor->command_position_rad;
+  float max_step = speed * dt;
+  if (error > max_step)
   {
-    float time = fabsf(velocity) / acceleration;
-    trajectory->duration[trajectory->count] = time;
-    trajectory->acceleration[trajectory->count++] = velocity > 0.0f ? -acceleration : acceleration;
-    position += 0.5f * velocity * time;
+    motor->command_position_rad += max_step;
+    motor->command_velocity_rad_s = speed;
   }
-  float distance = trajectory->target_rad - position;
-  float direction = distance >= 0.0f ? 1.0f : -1.0f;
-  distance = fabsf(distance);
-  if (distance > 0.0f)
+  else if (error < -max_step)
   {
-    /* Short moves reach a smaller peak velocity (triangle); longer moves cruise. */
-    float peak_speed = sqrtf(acceleration * distance);
-    if (peak_speed > speed) peak_speed = speed;
-    float ramp_time = peak_speed / acceleration;
-    float cruise_distance = distance - peak_speed * ramp_time;
-    trajectory->duration[trajectory->count] = ramp_time;
-    trajectory->acceleration[trajectory->count++] = direction * acceleration;
-    if (cruise_distance > 0.0f)
-    {
-      trajectory->duration[trajectory->count] = cruise_distance / peak_speed;
-      trajectory->acceleration[trajectory->count++] = 0.0f;
-    }
-    trajectory->duration[trajectory->count] = ramp_time;
-    trajectory->acceleration[trajectory->count++] = -direction * acceleration;
-  }
-}
-
-static void Motorevo_StepPositionTrajectory(MotorState_t *motor, float dt)
-{
-  MotorPositionTrajectory_t *trajectory = &motor->position_trajectory;
-  if (trajectory->valid == 0U || trajectory->target_rad != motor->target_position_rad)
-    Motorevo_PlanPositionTrajectory(motor);
-
-  /* Evaluate each constant-acceleration segment analytically. A control tick
-   * can cross a phase boundary without losing time or abruptly dropping speed.
-   */
-  while (trajectory->phase < trajectory->count && dt > 0.0f)
-  {
-    uint8_t phase = trajectory->phase;
-    float remaining = trajectory->duration[phase] - trajectory->phase_elapsed_s;
-    float step = dt < remaining ? dt : remaining;
-    trajectory->phase_elapsed_s += step;
-    dt -= step;
-    if (step < remaining) break;
-    float time = trajectory->duration[phase];
-    float acceleration = trajectory->acceleration[phase];
-    trajectory->phase_position_rad += trajectory->phase_velocity_rad_s * time +
-                                     0.5f * acceleration * time * time;
-    trajectory->phase_velocity_rad_s += acceleration * time;
-    /* Every ramp ends at its exact planned velocity, up to float roundoff. */
-    if (fabsf(trajectory->phase_velocity_rad_s) < 0.000001f)
-      trajectory->phase_velocity_rad_s = 0.0f;
-    trajectory->phase_elapsed_s = 0.0f;
-    trajectory->phase++;
-  }
-  if (trajectory->phase >= trajectory->count)
-  {
-    motor->command_position_rad = trajectory->target_rad;
-    motor->command_velocity_rad_s = 0.0f;
+    motor->command_position_rad -= max_step;
+    motor->command_velocity_rad_s = -speed;
   }
   else
   {
-    float time = trajectory->phase_elapsed_s;
-    float acceleration = trajectory->acceleration[trajectory->phase];
-    motor->command_position_rad = trajectory->phase_position_rad +
-        trajectory->phase_velocity_rad_s * time + 0.5f * acceleration * time * time;
-    motor->command_velocity_rad_s = trajectory->phase_velocity_rad_s + acceleration * time;
+    motor->command_position_rad = motor->target_position_rad;
+    /* Reference reached the endpoint: hold it with zero velocity reference. */
   }
 }
 
@@ -1102,7 +1014,7 @@ static void Motorevo_RunMotorControl(MotorState_t *motor,
 {
   /*
    * 该函数只计算一台电机的 8 字节 MIT 数据：
-   * L 命令使用独立的输出轴加速度受限梯形轨迹；
+   * L 命令使用固定低速的输出轴位置参考，到目标后零速保持；
    * V 命令保留原有积分/限速行为；最终统一执行软件限位并换算到电机侧。
    */
   float velocity_ref_rad_s = 0.0f;
@@ -1157,12 +1069,11 @@ static void Motorevo_RunMotorControl(MotorState_t *motor,
 
   if (velocity_mode == 0U)
   {
-    Motorevo_StepPositionTrajectory(motor, position_dt);
+    Motorevo_StepPositionReference(motor, position_dt);
     velocity_ref_rad_s = motor->command_velocity_rad_s;
   }
   else
   {
-    motor->position_trajectory.valid = 0U;
     float position_error = motor->target_position_rad - motor->command_position_rad;
     float max_position_step = velocity_limit_rad_s * position_dt;
 
@@ -1201,8 +1112,8 @@ static void Motorevo_RunMotorControl(MotorState_t *motor,
     }
   }
 
-  /* Normal position plans stay within bounds. Software boundaries take priority
-   * if a mode transition or abnormal state would put the reference outside them.
+  /* Software boundaries take priority if an abnormal state would put the
+   * reference outside the configured range.
    */
   float bounded_position = Motorevo_Clamp(motor->command_position_rad,
                                           min_position_rad, max_position_rad);
@@ -1210,7 +1121,7 @@ static void Motorevo_RunMotorControl(MotorState_t *motor,
   {
     motor->command_position_rad = bounded_position;
     velocity_ref_rad_s = 0.0f;
-    Motorevo_ResetPositionTrajectory(motor);
+    Motorevo_ResetPositionReference(motor);
   }
   motor->command_velocity_rad_s = velocity_ref_rad_s;
 
@@ -1421,7 +1332,7 @@ static void Motorevo_HoldPosition(uint32_t now)
     motor->velocity_command_rad_s = 0.0f;
     motor->target_position_rad = motor->command_position_rad = hold;
     motor->target_position_deg = hold * MOTOR_RAD_TO_DEG;
-    Motorevo_ResetPositionTrajectory(motor);
+    Motorevo_ResetPositionReference(motor);
   }
   motor_usb_motion_active = 0U;
 }
@@ -1552,7 +1463,7 @@ static void Motorevo_ApplyUsbCommand(const MotorCommand *command, uint32_t now)
                                        MOTOR_POSITION_LIMIT_MIN_RAD, MOTOR_POSITION_LIMIT_MAX_RAD);
       motor->command_position_rad = motor->target_position_rad = position;
       motor->target_position_deg = position * MOTOR_RAD_TO_DEG;
-      Motorevo_ResetPositionTrajectory(motor);
+      Motorevo_ResetPositionReference(motor);
     }
     /* 速度目标保持有效，由 5 ms 控制周期持续积分；不依赖 USB 重发频率。 */
     motor->velocity_mode = command->kind == MOTOR_COMMAND_VELOCITY;

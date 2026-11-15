@@ -313,7 +313,7 @@ int main(void)
   tick+=500U; feedback(); service(); assert(motor_states[0].velocity_mode);
   command("SE");
 
-  /* Real L command -> trapezoid, in output-axis units for all three motors. */
+  /* Real L command -> fixed low speed, in output-axis units for all motors. */
   output_length=0; output[0]=0;
   feedback();
   for (unsigned i=0;i<MOTOR_COUNT;i++) motor_states[i].feedback_position_rad=0;
@@ -321,10 +321,10 @@ int main(void)
   advance_control(250);
   for (unsigned i=0;i<MOTOR_COUNT;i++)
   {
-    near(motor_states[i].command_position_rad,0.625f*MOTOR_DEG_TO_RAD);
-    near(motor_states[i].command_velocity_rad_s,5.0f*MOTOR_DEG_TO_RAD);
+    near(motor_states[i].command_position_rad,3.0f*MOTOR_DEG_TO_RAD);
+    near(motor_states[i].command_velocity_rad_s,12.0f*MOTOR_DEG_TO_RAD);
   }
-  command("LA10B10C10E"); /* Identical retries must not restart the ramp. */
+  command("LA10B10C10E"); /* Identical retries preserve the current reference. */
   advance_control(1250);
   for (unsigned i=0;i<MOTOR_COUNT;i++)
   {
@@ -336,9 +336,12 @@ int main(void)
   float before_retarget=motor_states[0].command_position_rad;
   command("LA0B0C0E");
   near(motor_states[0].command_position_rad,before_retarget);
-  near(motor_states[0].command_velocity_rad_s,5*MOTOR_DEG_TO_RAD);
-  advance_control(250);
-  near(motor_states[0].command_velocity_rad_s,0); /* Brake before reversing. */
+  near(motor_states[0].command_velocity_rad_s,12*MOTOR_DEG_TO_RAD);
+  advance_control(5);
+  near(motor_states[0].command_velocity_rad_s,-12*MOTOR_DEG_TO_RAD);
+  near(motor_states[0].command_position_rad,before_retarget-0.06f*MOTOR_DEG_TO_RAD);
+  advance_control(245);
+  near(motor_states[0].command_position_rad,10*MOTOR_DEG_TO_RAD);
   output_length=0; output[0]=0;
   advance_control(2000);
   for (unsigned i=0;i<MOTOR_COUNT;i++)
@@ -350,7 +353,7 @@ int main(void)
   for (unsigned i=0;i<MOTOR_COUNT;i++)
   {
     near(motor_states[i].command_velocity_rad_s,0);
-    assert(!motor_states[i].position_trajectory.valid);
+    near(motor_states[i].target_position_rad,motor_states[i].command_position_rad);
   }
   command("LA20B20C20E"); advance_control(250);
   tick+=MOTOR_FEEDBACK_FRESH_MS+1;
@@ -358,7 +361,7 @@ int main(void)
   for (unsigned i=0;i<MOTOR_COUNT;i++)
   {
     near(motor_states[i].command_velocity_rad_s,0);
-    assert(!motor_states[i].position_trajectory.valid);
+    near(motor_states[i].target_position_rad,motor_states[i].command_position_rad);
   }
 
   /* Fill RX while main is busy. OUT NAKs; draining resumes without lost bytes. */

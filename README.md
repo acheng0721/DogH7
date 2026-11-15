@@ -72,8 +72,8 @@ USB CDC 串口（0483:5740）的 udev 规则。请使用普通用户执行，
 ./scripts/setup-usb.sh
 ```
 
-当前用户已属于 `plugdev` 组。本次配置尚未安装系统 udev 规则（需要 sudo 密码），
-且未检测到 ST-Link 或 `/dev/ttyACM*`，因此尚未验证实板连接、烧录和 USB 通信。
+本机已安装上述 udev 规则，当前用户已属于 `plugdev` 组。
+电脑识别 ST-Link 并不代表 SWD 已连通；请使用连接检查任务确认芯片是否能被识别。
 
 ## VS Code
 
@@ -82,13 +82,29 @@ USB CDC 串口（0483:5740）的 udev 规则。请使用普通用户执行，
 - `Ctrl+Shift+B`：编译 Debug。
 - “终端 → 运行任务 → Flash with OpenOCD”：编译并烧录。
 - “终端 → 运行任务 → Check ST-Link connection”：检查连接。
-- `F5`，选择 `Debug with OpenOCD` 或 `USB Motor control with OpenOCD`：
-  编译、下载并自动运行 USB 三电机控制固件，使用 `build/Debug/DogH7.elf`。
+- `F5`，选择 `Debug with OpenOCD`：编译、下载 Debug 固件并停在 `main`，
+  按 `F5` 继续运行，使用 `build/Debug/DogH7.elf`。
+- `USB Motor control with OpenOCD`：编译、下载并自动运行 USB 三电机控制固件。
 - `USB Echo with OpenOCD`：下载 USB 原样回显固件，跳过电机控制。
+- `Attach with OpenOCD (no download)`：连接已有固件，不重新烧录；
+  调试符号使用当前 Debug ELF，需与板内固件一致。
 
 调试器使用上述用户目录中的 OpenOCD 和 GDB，无需填写 Windows 工具路径。
 C/C++ 代码提示使用 `build/Debug/compile_commands.json`；首次打开先执行 `./scripts/build.sh Debug`。
 若仍有旧的头文件错误，运行 `C/C++: Reset IntelliSense Database`，再运行 `Developer: Reload Window`。
+
+### OpenOCD 连接失败时
+
+查看 VS Code 的“终端 → gdb-server”，其中包含实际的服务器错误；
+调试配置也已开启 `showDevDebugOutput: raw`，用于保留完整 GDB 交互。
+
+- 出现异常版本号（如 `V0J4S0`）或 USB 传输错误时，先结束调试，拔插 ST-Link USB。
+- 出现 `STLINK_JTAG_GET_IDCODE_ERROR` 或 `init mode failed` 时，检查开发板供电、
+  共地以及 SWDIO → PA13、SWCLK → PA14 的连接；只重装插件不能恢复 SWD 接线。
+- 若仍无法连接，将 ST-Link 的 NRST 接到开发板 NRST，然后选择
+  `Debug under reset (NRST required)`。该配置使用 100 kHz SWD，并在复位下连接。
+  也可先运行 `Check ST-Link under reset (NRST required)` 任务；检查成功后会复位运行固件。
+  未接 NRST 时请使用普通调试配置。
 
 ## USB 通信
 
@@ -128,11 +144,12 @@ W5500 功能已移除：SPI1、PA5 / PA6 / PA7、PB0 / PB1 均已从 `DogH7.ioc`
 | `SE` | 停止轨迹并保持位置，不失能 |
 | `QE` | 查询三台电机的完整反馈 |
 
-位置命令已使用加速度受限的 T 型（梯形）轨迹，短距离自动生成三角速度曲线。
-A/B/C 的输出轴默认均为 **12°/s、20°/s²**；A 外接减速比 3，B/C 为 1，
-封包时自动换算到电机侧。`L` 命令一次发送即可，接近目标会提前减速，结束后零速保持。
-从静止移动 10° 的参考时间约 1.433 s，30° 约 3.1 s。实际机械过冲仍需观察反馈并调整增益。
-位置模式中改变目标会先限加速度刹停再规划；`SE` 和通信异常停止优先取消轨迹。
+位置命令使用普通固定低速位置参考，不使用 T 型加减速规划；到目标后零速保持。
+A/B/C 的输出轴默认均为 **12°/s**；A 外接减速比 3，B/C 为 1，
+封包时自动换算到电机侧。`L` 命令一次发送即可，参考匀速推进，最后一步对齐目标后零速保持。
+参考移动 10° 约需 0.835 s，20° 约需 1.67 s，30° 约需 2.50 s（5 ms 周期离散更新）。
+起步、停止和中途反向不再限制参考加速度；实际到位误差、补转和机械过冲仍需实机观察。
+位置模式中改变目标后从当前参考位置直接跟踪；`SE` 和通信异常仍取消运动并保持位置。
 `V` 命令、MIT 增益和软件限位保留原值。参数及测试方式见上述说明文档。
 
 正常每 20 ms 返回一组完整反馈，A/B/C 各一行：

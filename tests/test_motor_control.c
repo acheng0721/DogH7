@@ -137,7 +137,7 @@ int main(void)
   for (unsigned i=0; i<MOTOR_COUNT; i++)
   {
     motor_states[i].velocity_mode = 0;
-    Motorevo_ResetPositionTrajectory(&motor_states[i]);
+    Motorevo_ResetPositionReference(&motor_states[i]);
     motor_states[i].target_position_rad = 30.0f * MOTOR_DEG_TO_RAD;
   }
   for (unsigned step=0; step<800; step++)

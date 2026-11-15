@@ -3,56 +3,83 @@
     "configurations": [
         {
             "name": "Debug with OpenOCD",
+            "type": "cortex-debug",
+            "request": "launch",
             "cwd": "${workspaceFolder}",
             "executable": "${workspaceFolder}/build/Debug/DogH7.elf",
-            "request": "launch",
-            "type": "cortex-debug",
             "servertype": "openocd",
             "device": "STM32H743ZI",
             "serverpath": "${env:HOME}/.local/share/dogh7-tools/bin/openocd",
             "gdbPath": "${env:HOME}/.local/share/dogh7-tools/bin/gdb-multiarch",
             "armToolchainPath": "${env:HOME}/.local/share/dogh7-tools/bin",
-            "configFiles": [
-                "${workspaceFolder}/openocd.cfg"
-            ],
+            "configFiles": ["${workspaceFolder}/openocd.cfg"],
             "preLaunchTask": "build",
-            "runToEntryPoint": "",
-            "breakAfterReset": false
+            "runToEntryPoint": "main",
+            "showDevDebugOutput": "raw"
         },
         {
             "name": "USB Motor control with OpenOCD",
+            "type": "cortex-debug",
+            "request": "launch",
             "cwd": "${workspaceFolder}",
             "executable": "${workspaceFolder}/build/Debug/DogH7.elf",
-            "request": "launch",
-            "type": "cortex-debug",
             "servertype": "openocd",
             "device": "STM32H743ZI",
             "serverpath": "${env:HOME}/.local/share/dogh7-tools/bin/openocd",
             "gdbPath": "${env:HOME}/.local/share/dogh7-tools/bin/gdb-multiarch",
             "armToolchainPath": "${env:HOME}/.local/share/dogh7-tools/bin",
-            "configFiles": [
-                "${workspaceFolder}/openocd.cfg"
-            ],
+            "configFiles": ["${workspaceFolder}/openocd.cfg"],
             "preLaunchTask": "build",
-            "runToEntryPoint": ""
+            "runToEntryPoint": "",
+            "breakAfterReset": false,
+            "showDevDebugOutput": "raw"
         },
         {
             "name": "USB Echo with OpenOCD",
+            "type": "cortex-debug",
+            "request": "launch",
             "cwd": "${workspaceFolder}",
             "executable": "${workspaceFolder}/build/Echo/DogH7.elf",
-            "request": "launch",
-            "type": "cortex-debug",
             "servertype": "openocd",
             "device": "STM32H743ZI",
             "serverpath": "${env:HOME}/.local/share/dogh7-tools/bin/openocd",
             "gdbPath": "${env:HOME}/.local/share/dogh7-tools/bin/gdb-multiarch",
             "armToolchainPath": "${env:HOME}/.local/share/dogh7-tools/bin",
-            "configFiles": [
-                "${workspaceFolder}/openocd.cfg"
-            ],
+            "configFiles": ["${workspaceFolder}/openocd.cfg"],
             "preLaunchTask": "Build USB Echo",
             "runToEntryPoint": "",
-            "breakAfterReset": false
+            "breakAfterReset": false,
+            "showDevDebugOutput": "raw"
+        },
+        {
+            "name": "Debug under reset (NRST required)",
+            "type": "cortex-debug",
+            "request": "launch",
+            "cwd": "${workspaceFolder}",
+            "executable": "${workspaceFolder}/build/Debug/DogH7.elf",
+            "servertype": "openocd",
+            "device": "STM32H743ZI",
+            "serverpath": "${env:HOME}/.local/share/dogh7-tools/bin/openocd",
+            "gdbPath": "${env:HOME}/.local/share/dogh7-tools/bin/gdb-multiarch",
+            "armToolchainPath": "${env:HOME}/.local/share/dogh7-tools/bin",
+            "configFiles": ["${workspaceFolder}/openocd-under-reset.cfg"],
+            "preLaunchTask": "build",
+            "runToEntryPoint": "main",
+            "showDevDebugOutput": "raw"
+        },
+        {
+            "name": "Attach with OpenOCD (no download)",
+            "type": "cortex-debug",
+            "request": "attach",
+            "cwd": "${workspaceFolder}",
+            "executable": "${workspaceFolder}/build/Debug/DogH7.elf",
+            "servertype": "openocd",
+            "device": "STM32H743ZI",
+            "serverpath": "${env:HOME}/.local/share/dogh7-tools/bin/openocd",
+            "gdbPath": "${env:HOME}/.local/share/dogh7-tools/bin/gdb-multiarch",
+            "armToolchainPath": "${env:HOME}/.local/share/dogh7-tools/bin",
+            "configFiles": ["${workspaceFolder}/openocd.cfg"],
+            "showDevDebugOutput": "raw"
         }
     ]
 }

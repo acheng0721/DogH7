@@ -30,8 +30,8 @@ def function(name):
 names = [
     "Motorevo_FindMotorIndex", "Motorevo_Clamp", "Motorevo_MapU16",
     "Motorevo_UnmapU16", "Motorevo_UnmapU12", "Motorevo_MapU12", "Motorevo_PackMit",
-    "Motorevo_ProcessFeedbackFrame", "Motorevo_ResetPositionTrajectory",
-    "Motorevo_PlanPositionTrajectory", "Motorevo_StepPositionTrajectory", "Motorevo_RunMotorControl",
+    "Motorevo_ProcessFeedbackFrame", "Motorevo_ResetPositionReference",
+    "Motorevo_StepPositionReference", "Motorevo_RunMotorControl",
 ]
 
 with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
@@ -51,12 +51,12 @@ with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
     ], check=True)
     subprocess.run([str(binary)], check=True)
 
-    trajectory_binary = directory / "test_position_trajectory"
+    trajectory_binary = directory / "test_position_reference"
     subprocess.run([
         "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
         "-Wno-unused-variable", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
         "-I", str(ROOT / "tests/mocks"), "-I", str(ROOT / "Core/Inc"),
-        "-I", str(directory), str(ROOT / "tests/test_position_trajectory.c"),
+        "-I", str(directory), str(ROOT / "tests/test_position_reference.c"),
         "-lm", "-o", str(trajectory_binary),
     ], check=True)
     subprocess.run([str(trajectory_binary)], check=True)
