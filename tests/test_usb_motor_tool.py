@@ -16,10 +16,13 @@ from usb_motor import validate
 
 class UsbMotorToolTest(unittest.TestCase):
     def test_validation(self):
-        for command in ("LA0B45C45E", "VA-1B3C3E", "VA1B-3C-3E", "SE", "QE", "VA+.3B-.3C-.3E"):
+        for command in ("LA0VA0.3LB0VB0.3LC0VC0.3E", "LA90VA1LB90VB3LC-35VC3E", "LA0B90C35E", "LA90B0C-35E", "VA-1B3C3E", "VA1B-3C-3E", "SE", "QE", "VA+.3B-.3C-.3E"):
             self.assertEqual(validate(command), command)
-        for command in ("LA46B0C0E", "VA1.1B0C0E", "VAnanB0E", "LA1B2", "VA1e-2B0E",
-                        "LA0B0C46E", "LA0B0C-0.1E", "VA0B0C3.1E", "VA0B0C-3.1E",
+        for command in ("LA91VA1LB0VB1LC0VC1E", "LA0VA0LB0VB1LC0VC1E",
+                        "LA0VA0.3LB0VB0.3LC0VC0E", "LA0VA1LB90VB3LC-35.1VC3E",
+                        "LA0VA1.1LB0VB1LC0VC1E", "LA0VA.3LB0VB.3E",
+                        "LA91B0C0E", "LA-0.1B0C0E", "LA0B90.1C0E", "VA1.1B0C0E", "VAnanB0E", "LA1B2", "VA1e-2B0E",
+                        "LA0B0C35.1E", "LA0B0C-35.1E", "VA0B0C3.1E", "VA0B0C-3.1E",
                         "LA1B2E", "VA0B0E", "LA1B2CnanE"):
             with self.assertRaises(ValueError):
                 validate(command)
@@ -67,6 +70,8 @@ class UsbMotorToolTest(unittest.TestCase):
     def test_query_and_position_sent_once(self):
         self.assertEqual(self.run_tool("QE"), b"QE")
         self.assertEqual(self.run_tool("LA5B5C5E"), b"LA5B5C5E")
+        command="LA0VA0.3LB0VB0.3LC0VC0.3E"
+        self.assertEqual(self.run_tool(command), command.encode())
 
     def test_velocity_sent_once_and_finishes_with_stop(self):
         self.assertEqual(self.run_tool("VA0.3B0.3C0.3E"), b"VA0.3B0.3C0.3ESE")

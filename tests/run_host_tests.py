@@ -61,6 +61,16 @@ with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
     ], check=True)
     subprocess.run([str(trajectory_binary)], check=True)
 
+    position_binary = directory / "test_position_speed"
+    subprocess.run([
+        "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+        "-Wno-unused-variable", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+        "-I", str(ROOT / "tests/mocks"), "-I", str(ROOT / "Core/Inc"),
+        "-I", str(directory), str(ROOT / "tests/test_position_speed.c"),
+        "-lm", "-o", str(position_binary),
+    ], check=True)
+    subprocess.run([str(position_binary)], check=True)
+
     usb_binary = directory / "test_usb_echo"
     subprocess.run([
         "cc", "-std=c11", "-Wall", "-Wextra", "-Werror",

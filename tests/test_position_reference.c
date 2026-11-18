@@ -20,6 +20,7 @@ static MotorState_t axis(unsigned index, float start, float target)
 {
   MotorState_t motor = motor_states[index];
   motor.feedback_seen = 0;
+  motor.position_speed_rad_s = 12 * MOTOR_DEG_TO_RAD; /* Explicit regression fixture. */
   motor.command_position_rad = start * MOTOR_DEG_TO_RAD;
   motor.target_position_rad = target * MOTOR_DEG_TO_RAD;
   motor.velocity_mode = 0;
@@ -37,8 +38,8 @@ static void step(MotorState_t *motor, unsigned milliseconds)
   uint8_t frame[8];
   tick += milliseconds;
   Motorevo_RunMotorControl(motor, tick, dt, frame);
-  assert(motor->command_position_rad >= MOTOR_POSITION_LIMIT_MIN_RAD);
-  assert(motor->command_position_rad <= MOTOR_POSITION_LIMIT_MAX_RAD);
+  assert(motor->command_position_rad >= (motor->position_min_deg * MOTOR_DEG_TO_RAD));
+  assert(motor->command_position_rad <= (motor->position_max_deg * MOTOR_DEG_TO_RAD));
   assert(fabsf(motor->command_velocity_rad_s) <= speed + 0.00001f);
   assert(fabsf(motor->command_position_rad - previous) <= speed * dt + 0.00001f);
   /* A reference may approach its new target, but must never cross it. */
@@ -91,10 +92,10 @@ static void test_short_retarget_and_jitter(unsigned index)
   near(motor.command_position_rad, 20 * MOTOR_DEG_TO_RAD);
   near(motor.command_velocity_rad_s, 0);
 
-  motor = axis(index, 0, 40);
+  motor = axis(index, 0, 30);
   run(&motor, 500);
   near(motor.command_position_rad, 6 * MOTOR_DEG_TO_RAD);
-  motor.target_position_rad = 45 * MOTOR_DEG_TO_RAD;
+  motor.target_position_rad = motor.position_max_deg * MOTOR_DEG_TO_RAD;
   step(&motor, 5);
   near(motor.command_position_rad, 6.06f * MOTOR_DEG_TO_RAD);
   near(motor.command_velocity_rad_s, 12 * MOTOR_DEG_TO_RAD);
@@ -116,7 +117,7 @@ static void test_short_retarget_and_jitter(unsigned index)
   near(motor.command_velocity_rad_s, 0);
 
   static const unsigned intervals[] = {1, 7, 20, 3, 5, 11};
-  motor = axis(index, 45, 0);
+  motor = axis(index, index == 2 ? 35 : 45, 0);
   for (unsigned i = 0; i < 900; i++) step(&motor, intervals[i % 6]);
   near(motor.command_position_rad, 0);
   near(motor.command_velocity_rad_s, 0);

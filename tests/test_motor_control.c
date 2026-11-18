@@ -121,6 +121,59 @@ static void feedback(unsigned index, float degrees, float velocity)
   Motorevo_ProcessFeedbackFrame(&header,bytes);
 }
 
+
+/* Exercise each physical axis across its entire interval, in both modes and directions.
+ * The ideal plant follows the previous reference and supplies fresh feedback. */
+static void test_axis_limit_control(void)
+{
+  const float lower[] = {0, 0, -35}, upper[] = {90, 90, 35};
+  for (unsigned i=0; i<MOTOR_COUNT; i++)
+  {
+    assert(motor_states[i].position_min_deg == lower[i]);
+    assert(motor_states[i].position_max_deg == upper[i]);
+    for (unsigned mode=0; mode<2; mode++)
+      for (unsigned reverse=0; reverse<2; reverse++)
+      {
+        MotorState_t motor=motor_states[i];
+        float start=(reverse ? upper[i] : lower[i])*MOTOR_DEG_TO_RAD;
+        float endpoint=(reverse ? lower[i] : upper[i])*MOTOR_DEG_TO_RAD;
+        motor.command_position_rad=start;
+        motor.target_position_rad=mode ? start : endpoint;
+        motor.position_speed_rad_s=0.3f;
+        motor.velocity_mode=mode;
+        motor.velocity_command_rad_s=reverse ? -0.3f : 0.3f;
+        motor.feedback_seen=1;
+        uint8_t frame[8];
+        for (unsigned n=0;n<1600;n++)
+        {
+          tick+=5;
+          motor.last_feedback_tick=tick;
+          motor.feedback_position_rad=motor.command_position_rad;
+          float previous=motor.command_position_rad;
+          Motorevo_RunMotorControl(&motor,tick,0.005f,frame);
+          assert(motor.command_position_rad>=lower[i]*MOTOR_DEG_TO_RAD);
+          assert(motor.command_position_rad<=upper[i]*MOTOR_DEG_TO_RAD);
+          assert(fabsf(motor.command_position_rad-previous)<=0.001501f);
+          float output=native_position(frame)/motor.gear_ratio*motor.direction*MOTOR_RAD_TO_DEG;
+          assert(output>=lower[i] && output<=upper[i]);
+        }
+        assert(fabsf(motor.command_position_rad-endpoint)<0.00001f);
+        assert(fabsf(motor.command_velocity_rad_s)<0.00001f);
+        assert(fabsf(native_velocity(frame))<0.003f);
+        if (mode)
+        {
+          /* Reverse away from either boundary on the very next cycle. */
+          motor.velocity_command_rad_s=-motor.velocity_command_rad_s;
+          motor.feedback_position_rad=endpoint;
+          motor.last_feedback_tick=tick+=5;
+          Motorevo_RunMotorControl(&motor,tick,0.005f,frame);
+          assert(reverse ? motor.command_position_rad>endpoint : motor.command_position_rad<endpoint);
+        }
+      }
+  }
+  puts("PASS: A/B 0..90, C -35..35, full-span position/velocity, endpoint holds and reverse.");
+}
+
 int main(void)
 {
   uint8_t frames[MOTOR_COUNT][8];
@@ -160,17 +213,18 @@ int main(void)
   assert(fabsf(motor_states[2].feedback_velocity_rad_s-0.3f)<0.005f);
   /* Both signed conversions remain within the output limits, including quantization. */
   for (unsigned index=0;index<MOTOR_COUNT;index++)
-    for (int angle=-10;angle<=55;angle++)
+    for (int angle=-50;angle<=110;angle++)
       for (int velocity=-1;velocity<=1;velocity++)
       {
         MotorState_t *m=&motor_states[index];
         Motorevo_PackMit(angle*MOTOR_DEG_TO_RAD,velocity*0.5f,30,2,0,m,frames[index]);
         float output=native_position(frames[index])/m->gear_ratio*m->direction*MOTOR_RAD_TO_DEG;
-        assert(output>=0 && output<=45);
+        assert(output>=m->position_min_deg && output<=m->position_max_deg);
         assert(fabsf(native_velocity(frames[index])-velocity*0.5f*m->gear_ratio*m->direction)<0.005f);
       }
 
   test_three_motor_can();
   puts("PASS: three motor conversions, limits, CAN slots, startup confirmation and C timeout recovery.");
+  test_axis_limit_control();
   return 0;
 }

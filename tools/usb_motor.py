@@ -16,15 +16,25 @@ def validate(command):
     if command in ("SE", "QE"):
         return command
     decimal = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)"
-    match = re.fullmatch(rf"([LV])A({decimal})B({decimal})C({decimal})E", command)
-    if not match or len(command) >= 64:
-        raise ValueError("命令格式：LA10B10C10E、VA0.3B0.3C0.3E、SE 或 QE")
-    a, b, c = map(float, match.group(2, 3, 4))
-    if not all(map(math.isfinite, (a, b, c))):
+    position = re.fullmatch(
+        "".join(rf"L{axis}({decimal})V{axis}({decimal})" for axis in "ABC") + "E",
+        command,
+    )
+    legacy = re.fullmatch(rf"([LV])A({decimal})B({decimal})C({decimal})E", command)
+    if len(command) >= 64 or (position is None and legacy is None):
+        raise ValueError("命令格式：LA10VA0.3LB20VB0.3LC0VC0.3E、LA10B20C0E、VA0.3B0.3C0.3E、SE 或 QE")
+    numbers = list(map(float, position.groups() if position else legacy.group(2, 3, 4)))
+    if not all(map(math.isfinite, numbers)):
         raise ValueError("数值必须有限")
-    if match[1] == "L" and not all(0 <= value <= 45 for value in (a, b, c)):
-        raise ValueError("A、B、C 角度范围均为 0～45 度")
-    if match[1] == "V" and not (-1 <= a <= 1 and -3 <= b <= 3 and -3 <= c <= 3):
+    if position or legacy[1] == "L":
+        angles = numbers[::2] if position else numbers
+        if not all(lower <= angle <= upper for angle, (lower, upper) in
+                   zip(angles, ((0, 90), (0, 90), (-35, 35)))):
+            raise ValueError("A、B 角度范围为 0～90 度，C 为 -35～35 度")
+        if position and not all(0 < speed <= limit for speed, limit in
+                                zip(numbers[1::2], (1, 3, 3))):
+            raise ValueError("位置速度须为正数：A ≤1 rad/s，B、C ≤3 rad/s")
+    elif not all(-limit <= speed <= limit for speed, limit in zip(numbers, (1, 3, 3))):
         raise ValueError("输出轴速度范围：A ±1 rad/s，B/C ±3 rad/s")
     return command
 

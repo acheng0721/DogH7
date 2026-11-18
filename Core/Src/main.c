@@ -57,7 +57,7 @@
  * 电机节点 ID，对应电机参数表中的 Motor ID。
  * 广播帧有 8 个槽位，Motor ID 1~8 分别使用 Byte 0~7、8~15……56~63。
  */
-#define MOTOR_COUNT                 (3U)
+#define MOTOR_COUNT                 MOTOR_COMMAND_AXIS_COUNT
 #define MOTOR1_ID                   (1U)
 #define MOTOR2_ID                   (2U)
 #define MOTOR3_ID                   (3U)
@@ -99,11 +99,17 @@
 #define MOTOR_INITIAL_POSITION_DEG   (0.0f) /* 电机固件的初始目标角度 */
 #define MOTOR_DEG_TO_RAD             (0.01745329251994329577f)
 #define MOTOR_RAD_TO_DEG             (57.295779513082320876f)
-#define MOTOR_POSITION_LIMIT_MIN_RAD (0.0f) /* 外部输出轴的软件位置下限 */
-#define MOTOR_POSITION_LIMIT_MAX_RAD (45.0f * MOTOR_DEG_TO_RAD) /* 外部输出轴上限 45 度 */
+/* 各电机的外部输出轴软件限位，零位沿用机械零位，单位为度。 */
+#define MOTOR1_POSITION_MIN_DEG      (  0.0f)
+#define MOTOR1_POSITION_MAX_DEG      ( 90.0f)
+#define MOTOR2_POSITION_MIN_DEG      (  0.0f)
+#define MOTOR2_POSITION_MAX_DEG      ( 90.0f)
+#define MOTOR3_POSITION_MIN_DEG      (-35.0f)
+#define MOTOR3_POSITION_MAX_DEG      ( 35.0f)
 #define MOTOR_VELOCITY_LIMIT_RAD_S   ( 3.0f)  /* 电机侧速度上限；输出轴上限需除以减速比 */
-/* L 命令以固定低速推进输出轴位置参考，不使用加减速规划。
- * 三台输出轴均为 20 deg/s；A 在封包时自动乘外接减速比 3。
+/* 位置命令按指定速度推进输出轴参考，不使用加减速规划。
+ * 启动时默认 20 deg/s；新格式可逐轴指定速度，旧格式沿用当前配置。
+ * A 在封包时自动乘外接减速比 3。
  */
 #define MOTOR1_POSITION_SPEED_DEG_S  (20.0f)
 #define MOTOR2_POSITION_SPEED_DEG_S  (20.0f)
@@ -202,6 +208,8 @@ typedef struct
   const MotorevoRange_t *range;       /* 该型号电机的 MIT 物理量映射范围 */
   float gear_ratio;                   /* 电机转角幅值 / 外部输出轴转角幅值 */
   float direction;                    /* 输出轴到电机侧的方向系数：+1 或 -1 */
+  float position_min_deg;             /* 本电机输出轴的软件角度下限 */
+  float position_max_deg;             /* 本电机输出轴的软件角度上限 */
   volatile uint16_t feedback_position_raw;
   volatile uint16_t feedback_velocity_raw;
   volatile uint16_t feedback_torque_raw;
@@ -236,6 +244,8 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .range = &motor1_range,
     .gear_ratio = MOTOR1_GEAR_RATIO,
     .direction = MOTOR1_DIRECTION,
+    .position_min_deg = MOTOR1_POSITION_MIN_DEG,
+    .position_max_deg = MOTOR1_POSITION_MAX_DEG,
     .position_speed_rad_s = MOTOR1_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
@@ -246,6 +256,8 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .range = &motor2_range,
     .gear_ratio = MOTOR2_GEAR_RATIO,
     .direction = MOTOR2_DIRECTION,
+    .position_min_deg = MOTOR2_POSITION_MIN_DEG,
+    .position_max_deg = MOTOR2_POSITION_MAX_DEG,
     .position_speed_rad_s = MOTOR2_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
@@ -256,6 +268,8 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .range = &motor3_range,
     .gear_ratio = MOTOR3_GEAR_RATIO,
     .direction = MOTOR3_DIRECTION,
+    .position_min_deg = MOTOR3_POSITION_MIN_DEG,
+    .position_max_deg = MOTOR3_POSITION_MAX_DEG,
     .position_speed_rad_s = MOTOR3_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
@@ -800,8 +814,8 @@ static void Motorevo_PackMit(float position_ref,
    */
   const MotorevoRange_t *range = motor->range;
   float output_to_motor_scale = motor->gear_ratio * motor->direction;
-  float min_position_rad = MOTOR_POSITION_LIMIT_MIN_RAD * output_to_motor_scale;
-  float max_position_rad = MOTOR_POSITION_LIMIT_MAX_RAD * output_to_motor_scale;
+  float min_position_rad = (motor->position_min_deg * MOTOR_DEG_TO_RAD) * output_to_motor_scale;
+  float max_position_rad = (motor->position_max_deg * MOTOR_DEG_TO_RAD) * output_to_motor_scale;
 
   /* 反向电机的两个限位端点次序相反，排序后用于检查电机侧量化边界。 */
   if (min_position_rad > max_position_rad)
@@ -813,8 +827,8 @@ static void Motorevo_PackMit(float position_ref,
 
   /* 上层控制量使用输出轴坐标，封包时统一转换到电机侧；通信映射范围保持原值。 */
   position_ref = Motorevo_Clamp(position_ref,
-                                MOTOR_POSITION_LIMIT_MIN_RAD,
-                                MOTOR_POSITION_LIMIT_MAX_RAD) * output_to_motor_scale;
+                                (motor->position_min_deg * MOTOR_DEG_TO_RAD),
+                                (motor->position_max_deg * MOTOR_DEG_TO_RAD)) * output_to_motor_scale;
   velocity_ref = Motorevo_Clamp(velocity_ref * output_to_motor_scale,
                                 -MOTOR_VELOCITY_LIMIT_RAD_S,
                                 MOTOR_VELOCITY_LIMIT_RAD_S);
@@ -1014,13 +1028,13 @@ static void Motorevo_RunMotorControl(MotorState_t *motor,
 {
   /*
    * 该函数只计算一台电机的 8 字节 MIT 数据：
-   * L 命令使用固定低速的输出轴位置参考，到目标后零速保持；
+   * L 命令使用逐轴指定速度的输出轴位置参考，到目标后零速保持；
    * V 命令保留原有积分/限速行为；最终统一执行软件限位并换算到电机侧。
    */
   float velocity_ref_rad_s = 0.0f;
   float velocity_limit_rad_s = MOTOR_VELOCITY_LIMIT_RAD_S / motor->gear_ratio;
-  float min_position_rad = MOTOR_POSITION_LIMIT_MIN_RAD;
-  float max_position_rad = MOTOR_POSITION_LIMIT_MAX_RAD;
+  float min_position_rad = (motor->position_min_deg * MOTOR_DEG_TO_RAD);
+  float max_position_rad = (motor->position_max_deg * MOTOR_DEG_TO_RAD);
   uint8_t velocity_mode = motor->velocity_mode;
   float requested_velocity_rad_s = motor->velocity_command_rad_s;
 
@@ -1327,7 +1341,9 @@ static void Motorevo_HoldPosition(uint32_t now)
     if (motor->feedback_seen != 0U &&
         (uint32_t)(now - motor->last_feedback_tick) <= MOTOR_FEEDBACK_FRESH_MS)
       hold = motor->feedback_position_rad;
-    hold = Motorevo_Clamp(hold, MOTOR_POSITION_LIMIT_MIN_RAD, MOTOR_POSITION_LIMIT_MAX_RAD);
+    hold = Motorevo_Clamp(hold,
+                           motor->position_min_deg * MOTOR_DEG_TO_RAD,
+                           motor->position_max_deg * MOTOR_DEG_TO_RAD);
     motor->velocity_mode = 0U;
     motor->velocity_command_rad_s = 0.0f;
     motor->target_position_rad = motor->command_position_rad = hold;
@@ -1438,15 +1454,18 @@ static void Motorevo_ApplyUsbCommand(const MotorCommand *command, uint32_t now)
     float min_value, max_value;
     if (command->kind == MOTOR_COMMAND_POSITION)
     {
-      min_value = MOTOR_POSITION_LIMIT_MIN_RAD * MOTOR_RAD_TO_DEG;
-      max_value = MOTOR_POSITION_LIMIT_MAX_RAD * MOTOR_RAD_TO_DEG;
+      min_value = motor_states[i].position_min_deg;
+      max_value = motor_states[i].position_max_deg;
     }
     else
     {
       max_value = MOTOR_VELOCITY_LIMIT_RAD_S / motor_states[i].gear_ratio;
       min_value = -max_value;
     }
-    if (!(values[i] >= min_value && values[i] <= max_value))
+    if (!(values[i] >= min_value && values[i] <= max_value) ||
+        (command->kind == MOTOR_COMMAND_POSITION && command->has_position_speeds != 0U &&
+         !(command->speeds_rad_s[i] > 0.0f &&
+           command->speeds_rad_s[i] <= MOTOR_VELOCITY_LIMIT_RAD_S / motor_states[i].gear_ratio)))
     { Motorevo_UsbError("ERR RANGE\r\n"); return; }
   }
   if (!Motorevo_HasFreshFeedback(now))
@@ -1460,7 +1479,8 @@ static void Motorevo_ApplyUsbCommand(const MotorCommand *command, uint32_t now)
         (command->kind == MOTOR_COMMAND_POSITION && motor->velocity_mode != 0U))
     {
       float position = Motorevo_Clamp(motor->feedback_position_rad,
-                                       MOTOR_POSITION_LIMIT_MIN_RAD, MOTOR_POSITION_LIMIT_MAX_RAD);
+                                       motor->position_min_deg * MOTOR_DEG_TO_RAD,
+                                       motor->position_max_deg * MOTOR_DEG_TO_RAD);
       motor->command_position_rad = motor->target_position_rad = position;
       motor->target_position_deg = position * MOTOR_RAD_TO_DEG;
       Motorevo_ResetPositionReference(motor);
@@ -1472,6 +1492,8 @@ static void Motorevo_ApplyUsbCommand(const MotorCommand *command, uint32_t now)
     {
       motor->target_position_deg = values[i];
       motor->target_position_rad = values[i] * MOTOR_DEG_TO_RAD;
+      if (command->has_position_speeds != 0U)
+        motor->position_speed_rad_s = command->speeds_rad_s[i];
     }
   }
   motor_usb_control_started = motor_usb_motion_active = 1U;
