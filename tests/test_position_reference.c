@@ -117,7 +117,7 @@ static void test_short_retarget_and_jitter(unsigned index)
   near(motor.command_velocity_rad_s, 0);
 
   static const unsigned intervals[] = {1, 7, 20, 3, 5, 11};
-  motor = axis(index, index == 2 ? 35 : 45, 0);
+  motor = axis(index, index % 3 == 2 ? 35 : 45, 0);
   for (unsigned i = 0; i < 900; i++) step(&motor, intervals[i % 6]);
   near(motor.command_position_rad, 0);
   near(motor.command_velocity_rad_s, 0);

@@ -13,28 +13,67 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from usb_motor import validate
 
+POSITION = "AL30V0.3BL30V0.3CL30V0.3DL30V0.3EL30V0.3FL30V0.3Z"
+VELOCITY = "VA0.3B0.3C0.3D0.3E0.3F0.3Z"
+
+
+def position(angles, speeds=(.3,) * 6):
+    return "".join(f"{axis}L{angle}V{speed}" for axis, angle, speed in
+                   zip("ABCDEF", angles, speeds)) + "Z"
+
 
 class UsbMotorToolTest(unittest.TestCase):
     def test_validation(self):
-        for command in ("AL30V0.3BL30V0.3CL30V0.3E", "LA30VA0.3LB30VB0.3LC30VC0.3E"):
+        for command in (POSITION, position([0] * 6),
+                        position([90, 90, -35, 90, 90, 35], [1, 3, 3, 1, 3, 3]),
+                        position([0, 0, 35, 0, 0, -35]),
+                        "VA-1B3C3D1E-3F-3Z", "VA+.3B-.3C-.3D+.3E-.3F-.3Z",
+                        "VA0B0C0D0E0F0Z", "SZ", "QZ"):
             self.assertEqual(validate(command), command)
-        for command in ("AL0V0.3BL0V0.3CL0V0.3E", "AL90V1BL90V3CL-35V3E", "LA0B90C35E", "LA90B0C-35E", "VA-1B3C3E", "VA1B-3C-3E", "SE", "QE", "VA+.3B-.3C-.3E"):
-            self.assertEqual(validate(command), command)
-        for command in ("AL91V1BL0V1CL0V1E", "AL0V0BL0V1CL0V1E",
-                        "AL0V0.3BL0V0.3CL0V0E", "AL0V1BL90V3CL-35.1V3E",
-                        "AL0V1.1BL0V1CL0V1E", "AL0V.3BL0V.3E",
-                        "LA91B0C0E", "LA-0.1B0C0E", "LA0B90.1C0E", "VA1.1B0C0E", "VAnanB0E", "LA1B2", "VA1e-2B0E",
-                        "LA0B0C35.1E", "LA0B0C-35.1E", "VA0B0C3.1E", "VA0B0C-3.1E",
-                        "LA1B2E", "VA0B0E", "LA1B2CnanE"):
+        for axis in range(6):
+            low, high = (-35, 35) if axis % 3 == 2 else (0, 90)
+            for invalid_angle in (low - .1, high + .1):
+                angles = [0] * 6
+                angles[axis] = invalid_angle
+                with self.assertRaises(ValueError):
+                    validate(position(angles))
+            limit = 1 if axis % 3 == 0 else 3
+            for invalid_speed in (0, -.3, limit + .1):
+                speeds = [.3] * 6
+                speeds[axis] = invalid_speed
+                with self.assertRaises(ValueError):
+                    validate(position([0] * 6, speeds))
+            for invalid_speed in (-limit - .1, limit + .1):
+                speeds = [0] * 6
+                speeds[axis] = invalid_speed
+                command = "V" + "".join(f"{a}{v}" for a, v in zip("ABCDEF", speeds)) + "Z"
+                with self.assertRaises(ValueError):
+                    validate(command)
+        for command in (POSITION.replace("V0.3", "Vnan", 1),
+                        POSITION.replace("V0.3", "V1e-2", 1),
+                        POSITION.replace("V0.3", "Vinf", 1),
+                        "AL30V0.3BL30V0.3CL30V0.3E", "LA30B30C30E", "SE", "QE"):
             with self.assertRaises(ValueError):
                 validate(command)
 
     def test_new_protocol_requires_complete_ordered_axes(self):
-        for command in ("AL1V.3BL2V.3E", "AL1V.3CL2V.3BL3V.3E",
-                        "AL1V.3BL2V.3CL3E", "AL1VA.3BL2V.3CL3V.3E",
-                        "AL1V.3LB2VB.3CL3V.3E", "AL1V.3BL2V.3CL3V.3xE"):
+        for command in (POSITION[:POSITION.index("FL")]+"Z",
+                        POSITION.replace("DL", "AL"),
+                        POSITION.replace("DL30V0.3EL30V0.3", "EL30V0.3DL30V0.3"),
+                        POSITION.replace("CL30V0.3", "CL30"),
+                        POSITION.replace("AL30V0.3", "LA30VA0.3"),
+                        POSITION[:-1]+"E", POSITION[:-1], POSITION+"x",
+                        "VA0B0C0D0E0Z", "VA0B0C0D0F0E0Z"):
             with self.assertRaises(ValueError):
                 validate(command)
+
+    def test_frame_length(self):
+        # Redundant leading zeros retain a valid finite value across USB packets.
+        command = POSITION.replace("AL30", "AL" + "0" * (256-len(POSITION)) + "30", 1)
+        self.assertEqual(len(command), 256)
+        self.assertEqual(validate(command), command)
+        with self.assertRaises(ValueError):
+            validate(command.replace("AL", "AL0", 1))
 
     def run_tool(self, command, rate=None):
         master, slave = pty.openpty()
@@ -55,19 +94,18 @@ class UsbMotorToolTest(unittest.TestCase):
                     data = os.read(master, 4096)
                     captured.extend(data)
                     # Only send a response after the command tool has set raw mode.
-                    if b"E" in data:
-                        for label, motor_id in (("A",1),("B",2),("C",3)):
+                    if b"Z" in data:
+                        for motor_id, label in enumerate("ABCDEF", start=1):
                             os.write(master, f"[1000 ms] {label}(id={motor_id}) angle=+5.00 deg | speed=+0.000 rad/s | torque_motor=+0.000 Nm | temp=25 C | enabled=ON | status=0x0001 | faults=NONE | age=0 ms\r\n".encode())
                 if process.poll() is not None:
-                    # Collect the final SE, written by the tool's finally block.
+                    # Collect the final SZ, written by the tool's finally block.
                     while select.select([master], [], [], .02)[0]:
                         captured.extend(os.read(master, 4096))
                     break
             stdout, stderr = process.communicate(timeout=1)
             self.assertEqual(process.returncode, 0, stderr.decode())
-            self.assertIn(b"A(id=1) angle=+5.00 deg", stdout)
-            self.assertIn(b"B(id=2) angle=+5.00 deg", stdout)
-            self.assertIn(b"C(id=3) angle=+5.00 deg", stdout)
+            for motor_id, label in enumerate("ABCDEF", start=1):
+                self.assertIn(f"{label}(id={motor_id}) angle=+5.00 deg".encode(), stdout)
             return bytes(captured)
         finally:
             if process.poll() is None:
@@ -77,18 +115,20 @@ class UsbMotorToolTest(unittest.TestCase):
             os.close(master)
 
     def test_query_and_position_sent_once(self):
-        self.assertEqual(self.run_tool("QE"), b"QE")
-        self.assertEqual(self.run_tool("LA5B5C5E"), b"LA5B5C5E")
-        command="AL0V0.3BL0V0.3CL0V0.3E"
+        self.assertEqual(self.run_tool("QZ"), b"QZ")
+        self.assertEqual(self.run_tool("SZ"), b"SZ")
+        self.assertEqual(self.run_tool(POSITION), POSITION.encode())
+        command = position([90, 90, -35, 90, 90, -35], [.333333] * 6)
+        self.assertGreater(len(command), 64)
         self.assertEqual(self.run_tool(command), command.encode())
 
     def test_velocity_sent_once_and_finishes_with_stop(self):
-        self.assertEqual(self.run_tool("VA0.3B0.3C0.3E"), b"VA0.3B0.3C0.3ESE")
+        self.assertEqual(self.run_tool(VELOCITY), (VELOCITY+"SZ").encode())
 
     def test_optional_velocity_repeat_finishes_with_stop(self):
-        sent = self.run_tool("VA0.3B0.3C0.3E", rate=20)
-        self.assertGreaterEqual(sent.count(b"VA0.3B0.3C0.3E"), 2)
-        self.assertTrue(sent.endswith(b"SE"), sent)
+        sent = self.run_tool(VELOCITY, rate=20)
+        self.assertGreaterEqual(sent.count(VELOCITY.encode()), 2)
+        self.assertTrue(sent.endswith(b"SZ"), sent)
 
 
 if __name__ == "__main__":

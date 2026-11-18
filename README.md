@@ -110,7 +110,7 @@ USB CDC 串口（0483:5740）的 udev 规则。请使用普通用户执行，
 - “终端 → 运行任务 → Check ST-Link connection”：检查连接。
 - `F5`，选择 `Debug with OpenOCD`：编译、下载 Debug 固件并停在 `main`，
   按 `F5` 继续运行，使用 `build/Debug/DogH7.elf`。
-- `USB Motor control with OpenOCD`：编译、下载并自动运行 USB 三电机控制固件。
+- `USB Motor control with OpenOCD`：编译、下载并自动运行 USB 六电机控制固件。
 - `USB Echo with OpenOCD`：下载 USB 原样回显固件，跳过电机控制。
 - `Attach with OpenOCD (no download)`：连接已有固件，不重新烧录；
   调试符号使用当前 Debug ELF，需与板内固件一致。
@@ -134,7 +134,7 @@ C/C++ 代码提示使用 `build/Debug/compile_commands.json`；首次打开先�
 
 ## USB 通信
 
-`Debug` / `Release` 通过 USB CDC 控制三电机，使用方法见下节。
+`Debug` / `Release` 通过 USB CDC 控制六电机，使用方法见下节。
 `Echo` 固件通过原生 USB 原样回显。收到什么字节，就返回相同字节，
 不追加消息前缀或换行，不解析电机命令，跳过电机启动与控制。
 
@@ -160,64 +160,52 @@ W5500 功能已移除：SPI1、PA5 / PA6 / PA7、PB0 / PB1 均已从 `DogH7.ioc`
 
 ## 电机代码与坐标
 
-`Debug` / `Release` 已接入 USB 三电机控制；`Echo` 仍只原样回显，不控制电机。
-首条有效运动命令前不会自动回零。电机初始化、CAN FD 广播、反馈、方向和减速比继续使用原有实现。
+`Debug` / `Release` 已接入 USB 六电机控制；`Echo` 仍只原样回显。
+4、5、6 号分别沿用 1、2、3 号的减速比、方向、限位和 MIT 参数。
+首条有效运动命令前不会自动回零。
+
+| 电机 / CAN ID | 输出轴限位 | 外接减速比 | 方向系数 | 输出轴速度上限 |
+| --- | --- | --- | --- | --- |
+| A / 1、D / 4 | 0～90° | 3 | +1 | 1 rad/s |
+| B / 2、E / 5 | 0～90° | 1 | −1 | 3 rad/s |
+| C / 3、F / 6 | −35～35° | 1 | −1 | 3 rad/s |
+
+角度为输出轴度数，速度为输出轴 rad/s。机械零位沿用电机保存的零位。
+方向系数及减速比在 `Core/Src/main.c` 中配置，4/5/6 对应引用 1/2/3 的参数。
+输出轴角度 = 电机角度 × 方向系数 ÷ 外接减速比。
 
 | USB 命令 | 含义 |
 | --- | --- |
-| `AL10V0.3BL20V0.3CL0V0.3E` | 各轴以 0.3 rad/s 到目标角度并保持 |
-| `LA10B20C20E` | 兼容旧位置命令，沿用各轴当前配置速度 |
-| `VA0.3B0.3C0.3E` | 三台输出轴速度 +0.3 rad/s，单次发送后持续执行到限位 |
-| `SE` | 停止轨迹并保持位置，不失能 |
-| `QE` | 查询三台电机的完整反馈 |
+| `AL30V0.3BL30V0.3CL30V0.3DL30V0.3EL30V0.3FL30V0.3Z` | 六轴以各自指定速度到 30°，到位后保持 |
+| `VA0.3B0.3C0.3D0.3E0.3F0.3Z` | 六轴以 +0.3 rad/s 持续运动到各自上限 |
+| `SZ` | 停止全部轨迹并保持位置，不失能 |
+| `QZ` | 查询六台电机的完整反馈 |
 
-位置＋速度命令格式为 `AL<角度>V<速度>BL<角度>V<速度>CL<角度>V<速度>E`，例如：
-
-```text
-AL0V0.3BL0V0.3CL0V0.3E
-AL60V0.3BL60V0.3CL-20V0.3E
-```
-
-角度单位为度，A/B 范围 0～90°，C 为 −35～35°。位置速度是正的幅值，
-A 最大 1 rad/s，B/C 最大 3 rad/s；方向由当前位置参考与目标决定。零速度、负速度或越界参数整条拒绝。
-参考每 5 ms 按各轴速度匀速推进，不使用加减速规划；最后一步对齐目标，到位后零速保持。
-之前的 `LA30VA0.3LB30VB0.3LC30VC0.3E` 仍兼容。旧格式 `LA10B20C20E` 仍可用，沿用各轴当前配置速度，启动默认是输出轴 20°/s。
-相同命令重复发送不会重新从反馈位置起步。`SE` 停止轨迹并保持位置。
-串口助手使用 Plain 文本发送模式。
-
-正常每 20 ms 返回一组完整反馈，A/B/C 各一行：
+位置＋速度按 A～F 顺序填写，每路为 `<轴>L<角度>V<速度>`，最后用 **Z** 结束。
+**E 现在表示 5 号电机，不再作为结束符；旧三电机协议和 SE/QE 不再接受。**
+所有运动指令必须带齐六轴，参数全部通过后才一起更新。
+想只动一台时，其他轴填写要保持的目标角度及正速度。
 
 ```text
-[12340 ms] A(id=1) angle=+30.00 deg | speed=+0.300 rad/s | torque_motor=+1.250 Nm | temp=25 C | enabled=ON | status=0x0001 | faults=NONE | age=0 ms
-[12340 ms] B(id=2) angle=+15.00 deg | speed=+0.300 rad/s | torque_motor=-0.500 Nm | temp=26 C | enabled=ON | status=0x0001 | faults=NONE | age=0 ms
-[12340 ms] C(id=3) angle=+20.00 deg | speed=+0.300 rad/s | torque_motor=-0.500 Nm | temp=26 C | enabled=ON | status=0x0001 | faults=NONE | age=0 ms
+AL0V0.3BL0V0.3CL0V0.3DL0V0.3EL0V0.3FL0V0.3Z
+AL60V0.3BL60V0.3CL-20V0.3DL60V0.3EL60V0.3FL-20V0.3Z
 ```
 
-以上是格式示例。角度和速度使用输出轴坐标，扭矩保留电机侧数值；故障位显示名称。
+位置速度必须为正数，运动方向由当前位置参考与目标决定。零速度、负速度、越界参数整条拒绝。
+每 5 ms 按指定速度匀速推进位置参考，不使用 T 型加减速规划；最后一步对齐目标，到位后零速保持。
+底层使用 MIT 位置、速度前馈，Kp=30、Kd=2、前馈扭矩=0。
+相同命令重复发送不会重新从反馈位置起步，运动中可修改目标和速度。
+串口助手使用 Plain 文本发送模式，不加内部空格。
+
+六台均完成初始化且有 50 ms 内的无故障反馈后才接受运动；任一台掉线或故障会停止全部轨迹。
+CAN ID 应分别配置为 1～6；固件不会自动修改电机保存的 ID、零位或 CAN 参数。
+每 5 ms 发送一帧 64 字节 CAN FD 广播，使用前六个槽位。
+正常每 20 ms 返回 A～F 六行反馈，角度和速度使用输出轴坐标，扭矩保留电机侧数值。
 未收到回包显示 `NO_DATA`，超过 50 ms 未更新显示 `STALE`。
-越界命令整条拒绝；速度命令保持有效，直到限位、停止命令或通信异常。
-详细说明和异常含义见 [USB 三电机控制](docs/USB_MOTOR_CONTROL.md)。
+详细协议、反馈字段和异常含义见 [USB 六电机控制](docs/USB_MOTOR_CONTROL.md)。
 
 ```bash
 ./scripts/flash.sh Debug
 python3 -B tools/usb_motor.py --device /dev/ttyACM0
-python3 -B tools/usb_motor.py --device /dev/ttyACM0 --command LA5B5C5E --seconds 3
+python3 -B tools/usb_motor.py --device /dev/ttyACM0 --command AL5V0.3BL5V0.3CL5V0.3DL5V0.3EL5V0.3FL5V0.3Z --seconds 3
 ```
-
-A/B 均以用户观察的顺时针为正方向，C 暂按与 B 相同的安装方向配置：正速度顺时针转、反馈角度增加；负速度反之。
-A（1 号）保留外接 3 倍减速，B（2 号）和 C（3 号）没有额外减速。
-`Core/Src/main.c` 中 A 使用 `MOTOR1_GEAR_RATIO=3.0f`、`MOTOR1_DIRECTION=1.0f`，
-B 使用 `MOTOR2_GEAR_RATIO=1.0f`、`MOTOR2_DIRECTION=-1.0f`；
-C 默认 `MOTOR3_ID=3`、`MOTOR3_GEAR_RATIO=1.0f`、`MOTOR3_DIRECTION=-1.0f`。
-C 暂用与 B 相同的通信映射，需核对实机型号、方向及减速比。
-运动命令必须带齐 A/B/C；旧的仅含 A/B 的命令会返回 `ERR FORMAT`。
-三台均有近期无故障反馈后才接受运动，任一台掉线会停止全部轨迹。
-
-| 项目 | A（ID 1） | B（ID 2） | C（ID 3，暂定） |
-| --- | --- | --- | --- |
-| 输出轴反馈角度 | 电机角度 ÷ 3 | −电机角度 | −电机角度 |
-| 输出轴目标 30° 对应电机角度 | 90° | −30° | −30° |
-| 输出轴限位 | 0～90° | 0～90° | −35～35° |
-| 输出轴速度上限 | 1 rad/s | 3 rad/s | 3 rad/s |
-
-零位沿用电机保存的机械零位，未额外设置偏移。

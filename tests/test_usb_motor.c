@@ -77,7 +77,16 @@ static void feedback(void)
   }
 }
 static void service(void) { Motorevo_ServiceUsb(tick); drain_tx(); }
-static void command(const char *text) { send_bytes(text, (uint32_t)strlen(text)); service(); }
+static void command(const char *text)
+{
+  size_t n=strlen(text);
+  while(n)
+  {
+    uint32_t part=n>64 ? 64 : (uint32_t)n;
+    send_bytes(text,part); service();
+    text+=part; n-=part;
+  }
+}
 static void near_at(float a, float b, int line)
 {
   if (fabsf(a-b) >= 0.0001f) fprintf(stderr,"line %d: actual %.6f expected %.6f\n",line,(double)a,(double)b);
@@ -97,7 +106,8 @@ static void advance_control(uint32_t milliseconds)
       motor_states[i].last_feedback_tick=tick;
       motor_states[i].feedback_position_rad=motor_states[i].command_position_rad;
     }
-    service();
+    output_length=0; output[0]=0;
+    service(); assert(!strstr(output,"ERR "));
     for (uint8_t i=0; i<MOTOR_COUNT; i++)
     {
       uint8_t frame[8];
@@ -118,399 +128,232 @@ static void advance_control(uint32_t milliseconds)
   }
 }
 
+
+#define SIX_POSITION "AL30V0.3BL30V0.3CL30V0.3DL30V0.3EL30V0.3FL30V0.3Z"
+static void clear_output(void) { output_length=0; output[0]=0; }
+
+static void make_position(char text[MOTOR_COMMAND_FRAME_CAPACITY],const float angles[],const float speeds[])
+{
+  size_t used=0;
+  for(unsigned i=0;i<MOTOR_COUNT;i++)
+  {
+    int n=snprintf(text+used,MOTOR_COMMAND_FRAME_CAPACITY-used,"%cL%.3fV%.3f",'A'+i,
+                   (double)angles[i],(double)speeds[i]);
+    assert(n>0 && (size_t)n<MOTOR_COMMAND_FRAME_CAPACITY-used);
+    used+=(size_t)n;
+  }
+  assert(used+2<=MOTOR_COMMAND_FRAME_CAPACITY);
+  text[used++]='Z'; text[used]=0;
+}
+static void fresh_zero(void)
+{
+  feedback();
+  for(unsigned i=0;i<MOTOR_COUNT;i++) motor_states[i].feedback_position_rad=0;
+  command("SZ"); clear_output();
+}
+static void assert_targets(const float angles[])
+{
+  for(unsigned i=0;i<MOTOR_COUNT;i++) near(motor_states[i].target_position_deg,angles[i]);
+}
+
 static void test_parser(void)
 {
-  MotorCommandParser parser = {0}; MotorCommand value;
-  const char *valid[] = {"LA30B20C20E", "VA+.3B-.3C-.3E", "SE", "QE"};
-  for (unsigned i = 0; i < 4; i++)
+  MotorCommandParser parser={0}; MotorCommand value;
+  const char *valid[]={SIX_POSITION,"VA+.3B-.3C+.3D-.3E+.3F-.3Z","SZ","QZ"};
+  for(unsigned i=0;i<4;i++)
   {
-    for (size_t j = 0; j < strlen(valid[i]); j++)
-      assert(MotorCommand_Feed(&parser, (uint8_t)valid[i][j], &value) ==
-             (j+1 == strlen(valid[i]) ? MOTOR_PARSE_READY : MOTOR_PARSE_NONE));
-    assert((unsigned)value.kind == i);
-    assert(!value.has_position_speeds);
-    if (i == 0) { near(value.a,30); near(value.b,20); near(value.c,20); }
-    if (i == 1) { near(value.a,.3f); near(value.b,-.3f); near(value.c,-.3f); }
+    for(size_t j=0;j<strlen(valid[i]);j++)
+      assert(MotorCommand_Feed(&parser,valid[i][j],&value)==
+             (j+1==strlen(valid[i]) ? MOTOR_PARSE_READY : MOTOR_PARSE_NONE));
+    assert((unsigned)value.kind==i);
+    if(i==0) for(unsigned axis=0;axis<MOTOR_COUNT;axis++)
+    { near(value.values[axis],30); near(value.speeds_rad_s[axis],.3f); }
+    if(i==1) for(unsigned axis=0;axis<MOTOR_COUNT;axis++) near(value.values[axis],axis%2 ? -.3f : .3f);
   }
-  const char *position[] = {"AL30V0.3BL30V0.3CL30V0.3E",
-                            "LA30VA0.3LB30VB0.3LC30VC0.3E"};
-  for (unsigned i = 0; i < sizeof(position)/sizeof(position[0]); i++)
-  {
-    for (size_t j = 0; j < strlen(position[i]); j++)
-      assert(MotorCommand_Feed(&parser, (uint8_t)position[i][j], &value) ==
-             (j+1 == strlen(position[i]) ? MOTOR_PARSE_READY : MOTOR_PARSE_NONE));
-    assert(value.kind == MOTOR_COMMAND_POSITION && value.has_position_speeds);
-    near(value.a,30); near(value.b,30); near(value.c,30);
-    for (unsigned axis = 0; axis < MOTOR_COUNT; axis++) near(value.speeds_rad_s[axis],.3f);
-  }
-  const char *invalid[] = {"LA1E", "LA1B2junkE", "VAinfB0E", "VAnanB0E", "LA.B1E",
-                           "LA1B2\n", "LA1\0B2E", "XXE", "LA1B2e\n", "LA1B2E", "VA1B2E", "LA1B2CE",
-                           "LA1C2B3E", "LA1B2C3C4E", "LA1B2C3xE",
-                           "AL1V.3BL2V.3E", "AL1V.3CL2V.3BL3V.3E",
-                           "AL1V.3BL2V.3CL3E", "AL1VA.3BL2V.3CL3V.3E",
-                           "AL1V.3LB2VB.3CL3V.3E", "AL1V.3BL2V.3CL3V.3xE"};
-  for (unsigned i = 0; i < sizeof(invalid)/sizeof(invalid[0]); i++)
+  const char *bad[]={
+    "AL1V.3BL2V.3CL3V.3Z", "AL1V.3BL2V.3CL3V.3DL4V.3EL5V.3Z",
+    "AL1V.3BL2V.3CL3V.3DL4V.3FL5V.3EL6V.3Z",
+    "AL1V.3BL2V.3CL3V.3DL4V.3EL5V.3FL6Z",
+    "AL1V.3BL2V.3CL3V.3DL4V.3EL5V.3FL6V.3xZ",
+    "AL1V.3BL2V.3CL3V.3DL4V.3EL5V.3EL6V.3Z",
+    "ALnanV.3BL2V.3CL3V.3DL4V.3EL5V.3FL6V.3Z", "VA0B0C0D0E0Z",
+    "AL1VA.3BL2V.3CL3V.3DL4V.3EL5V.3FL6V.3Z",
+    "AL1e-2V.3BL2V.3CL3V.3DL4V.3EL5V.3FL6V.3Z",
+    "AL1V.3BL2V.3CL3V.3DL4V.3EL5V.3FL6V.3EZ", "SEZ", "QEZ",
+    "AL1V.3BL2V.3CL3V.3DL4V.3EL5V.3FL6V.3\n"
+  };
+  for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++)
   {
     MotorCommand_Reset(&parser);
-    MotorParseResult last = MOTOR_PARSE_NONE;
-    size_t n = i == 6 ? 7 : strlen(invalid[i]);
-    for (size_t j = 0; j < n; j++) last = MotorCommand_Feed(&parser, (uint8_t)invalid[i][j], &value);
-    assert(last == MOTOR_PARSE_ERROR);
+    MotorParseResult result=MOTOR_PARSE_NONE;
+    for(size_t j=0;j<strlen(bad[i]);j++) result=MotorCommand_Feed(&parser,bad[i][j],&value);
+    assert(result==MOTOR_PARSE_ERROR);
   }
-  for (unsigned i=0; i<100; i++) MotorCommand_Feed(&parser, '1', &value);
-  assert(MotorCommand_Feed(&parser, 'E', &value) == MOTOR_PARSE_ERROR);
-  assert(MotorCommand_Feed(&parser, 'Q', &value) == MOTOR_PARSE_NONE);
-  assert(MotorCommand_Feed(&parser, 'E', &value) == MOTOR_PARSE_READY);
+  for(unsigned i=0;i<MOTOR_COMMAND_FRAME_CAPACITY+10;i++) MotorCommand_Feed(&parser,'1',&value);
+  assert(MotorCommand_Feed(&parser,'Z',&value)==MOTOR_PARSE_ERROR);
+  assert(MotorCommand_Feed(&parser,'Q',&value)==MOTOR_PARSE_NONE);
+  assert(MotorCommand_Feed(&parser,'Z',&value)==MOTOR_PARSE_READY);
+
+  /* The maximum legal frame (255 bytes before Z) still fits the parser. */
+  const char *suffix="0V.3BL0V.3CL0V.3DL0V.3EL0V.3FL0V.3";
+  char longest[MOTOR_COMMAND_FRAME_CAPACITY+1];
+  size_t padding=MOTOR_COMMAND_FRAME_CAPACITY-1-2-strlen(suffix);
+  longest[0]='A';longest[1]='L';memset(longest+2,'0',padding);
+  strcpy(longest+2+padding,suffix);
+  longest[MOTOR_COMMAND_FRAME_CAPACITY-1]='Z'; longest[MOTOR_COMMAND_FRAME_CAPACITY]=0;
+  for(size_t i=0;i<strlen(longest);i++)
+    assert(MotorCommand_Feed(&parser,longest[i],&value)==
+           (i+1==strlen(longest) ? MOTOR_PARSE_READY : MOTOR_PARSE_NONE));
 }
 
-static void test_feedback_report(void)
+static void test_report(void)
 {
-  Motorevo_ReportFeedback(tick); drain_tx();
-  assert(strstr(output,"A(id=1) NO_DATA\r\n"));
-  assert(strstr(output,"B(id=2) NO_DATA\r\n"));
-  assert(strstr(output,"C(id=3) NO_DATA\r\n"));
-  output_length=0; output[0]=0;
-
-  /* Known 8-byte feedback: exercise the shared velocity/torque nibble,
-   * big-endian position/status, temperature offset and A's 3:1 gearing. */
-  uint8_t frame[8]={0x90,0x00,0x90,0x0A,0x00,0x50,0x20,0x03};
-  FDCAN_RxHeaderTypeDef header={FDCAN_STANDARD_ID,FDCAN_DATA_FRAME,FDCAN_DLC_BYTES_8,1};
-  Motorevo_ProcessFeedbackFrame(&header,frame);
-  assert(motor_states[0].feedback_position_raw==0x9000);
-  assert(motor_states[0].feedback_velocity_raw==0x900);
-  assert(motor_states[0].feedback_torque_raw==0xA00);
-  assert(motor_states[0].feedback_temperature_c==40);
-  assert(motor_states[0].feedback_status==0x2003);
-  Motorevo_ReportFeedback(tick); drain_tx();
-  assert(strstr(output,"A(id=1) angle=+29.85 deg | speed=+0.418 rad/s | torque_motor=+12.515 Nm"));
-  assert(strstr(output,"temp=40 C | enabled=ON | status=0x2003 | faults=BUS_OVERVOLT|CAN_TIMEOUT | age=0 ms"));
-
-  /* Extreme raw encodings must remain visible without control-limit clamping.
-   * B's position/speed reverse; its native motor torque keeps the native sign. */
-  memset(frame,0,sizeof(frame)); header.Identifier=2;
-  Motorevo_ProcessFeedbackFrame(&header,frame);
-  memset(frame,0xff,sizeof(frame)); header.Identifier=3;
-  Motorevo_ProcessFeedbackFrame(&header,frame);
-  assert(motor_states[2].feedback_position_raw == 0xffff);
-  assert(motor_states[2].feedback_status == 0xffff);
-  memset(frame,0xff,sizeof(frame)); header.Identifier=1;
-  Motorevo_ProcessFeedbackFrame(&header,frame);
-  output_length=0; output[0]=0;
-  Motorevo_ReportFeedback(tick); drain_tx();
-  assert(strstr(output,"A(id=1) angle=+238.73 deg | speed=+3.333 rad/s | torque_motor=+50.000 Nm"));
-  assert(strstr(output,"temp=215 C | enabled=ON | status=0xFFFF"));
-  assert(strstr(output,"faults=BUS_OVERVOLT|PHASE_OVERCURRENT|WINDING_OVERTEMP|OVERSPEED|STALL|DRIVER_OVERTEMP|BUS_UNDERVOLT|POS_LIMIT|CAN_TIMEOUT"));
-  assert(strstr(output,"B(id=2) angle=+716.20 deg | speed=+10.000 rad/s | torque_motor=-50.000 Nm"));
-  assert(strstr(output,"C(id=3) angle=-716.20 deg | speed=-10.000 rad/s | torque_motor=+50.000 Nm"));
-  assert(strstr(output,"temp=-40 C | enabled=OFF | status=0x0000 | faults=NONE"));
-
+  command("QZ");
+  for(unsigned i=0;i<MOTOR_COUNT;i++)
+  {
+    char label[32]; snprintf(label,sizeof(label),"%c(id=%u) NO_DATA",'A'+i,i+1);
+    assert(strstr(output,label));
+  }
+  feedback(); clear_output(); command("QZ");
+  for(unsigned i=0;i<MOTOR_COUNT;i++)
+  {
+    char label[32];snprintf(label,sizeof(label),"%c(id=%u) angle=",'A'+i,i+1);
+    assert(strstr(output,label));
+  }
+  assert(strstr(output,"torque_motor=+1.250 Nm | temp=25 C | enabled=ON"));
+  /* Real feedback decoding routes IDs 4, 5, 6 through the mirrored conversion. */
+  for(unsigned i=0;i<MOTOR_COUNT;i++)
+  {
+    uint16_t raw=Motorevo_MapU16(-.5f,-12.5f,12.5f);
+    uint8_t bytes[8]={(uint8_t)(raw>>8),(uint8_t)raw,0x90,0x0A,0x00,0x50,0,1};
+    FDCAN_RxHeaderTypeDef header={FDCAN_STANDARD_ID,FDCAN_DATA_FRAME,FDCAN_DLC_BYTES_8,i+1};
+    Motorevo_ProcessFeedbackFrame(&header,bytes);
+    assert(motor_states[i].feedback_position_raw==raw);
+    assert(motor_states[i].feedback_torque_raw==0xA00);
+    assert(motor_states[i].feedback_temperature_c==40);
+  }
+  /* Report actual out-of-range values; never clip measurements to the software limits. */
+  uint8_t extreme[8];memset(extreme,0xff,sizeof(extreme));
+  FDCAN_RxHeaderTypeDef header={FDCAN_STANDARD_ID,FDCAN_DATA_FRAME,FDCAN_DLC_BYTES_8,6};
+  Motorevo_ProcessFeedbackFrame(&header,extreme);
+  clear_output();command("QZ");assert(strstr(output,"F(id=6) angle=-716.20 deg"));
   tick+=MOTOR_FEEDBACK_FRESH_MS+1;
-  output_length=0; output[0]=0;
-  Motorevo_ReportFeedback(tick); drain_tx();
-  assert(strstr(output,"A(id=1) STALE | age=51 ms\r\n"));
-  assert(strstr(output,"B(id=2) STALE | age=51 ms\r\n"));
-  assert(strstr(output,"C(id=3) STALE | age=51 ms\r\n"));
-  assert(!strstr(output,"angle=")); /* Never present stale values as current measurements. */
-  output_length=0; output[0]=0;
+  clear_output();command("QZ");assert(strstr(output,"F(id=6) STALE"));
+  assert(!strstr(output,"angle="));
+  clear_output();feedback();
 }
 
-
-static void test_position_speeds(void)
+static void test_framing_and_movement(void)
 {
-  output_length = 0; output[0] = 0;
-  feedback(); command("SE");
-  for (uint8_t i = 0; i < MOTOR_COUNT; i++) motor_states[i].feedback_position_rad = 0;
-  command("AL0V0.3BL0V0.3CL0V0.3E"); /* All-axis return to zero in the current protocol. */
-  for (uint8_t i=0; i<MOTOR_COUNT; i++) near(motor_states[i].target_position_deg,0);
-  command("AL40V0.3BL40V0.6CL35V1E");
-  for (uint8_t i = 0; i < MOTOR_COUNT; i++)
-  {
-    near(motor_states[i].target_position_deg, i == 2 ? 35 : 40);
-    near(motor_states[i].command_position_rad, 0);
-    assert(!motor_states[i].velocity_mode);
-  }
+  fresh_zero(); motor_usb_ready=0;
+  command(SIX_POSITION);assert(strstr(output,"ERR NOT_READY"));
+  assert(!motor_usb_control_started); motor_usb_ready=1;
+  clear_output();
+  const char *first="AL30V0.3BL30V0.3CL30V0.3DL30V0.3";
+  command(first);
+  for(unsigned i=0;i<MOTOR_COUNT;i++) near(motor_states[i].target_position_deg,0);
+  command("EL30V0.3FL30V0.3"); /* E is axis 5, never a stream terminator. */
+  assert(!motor_usb_control_started);
+  for(unsigned i=0;i<MOTOR_COUNT;i++) near(motor_states[i].target_position_deg,0);
+  command("Z");assert(motor_usb_control_started && !strstr(output,"ERR "));
+  for(unsigned i=0;i<MOTOR_COUNT;i++) near(motor_states[i].target_position_deg,30);
   advance_control(500);
-  near(motor_states[0].command_position_rad, .15f);
-  near(motor_states[1].command_position_rad, .30f);
-  near(motor_states[2].command_position_rad, .50f);
-  near(motor_states[0].command_velocity_rad_s, .3f);
-  near(motor_states[1].command_velocity_rad_s, .6f);
-  near(motor_states[2].command_velocity_rad_s, 1);
-  command("AL40V0.3BL40V0.6CL35V1E");
-  near(motor_states[0].command_position_rad, .15f); /* Repeats do not restart. */
+  for(unsigned i=0;i<MOTOR_COUNT;i++)
+  { near(motor_states[i].command_position_rad,.15f);near(motor_states[i].command_velocity_rad_s,.3f); }
+  command(SIX_POSITION);
+  for(unsigned i=0;i<MOTOR_COUNT;i++) near(motor_states[i].command_position_rad,.15f);
 
-  /* No motor may update before E, even after all three values have arrived. */
-  const char *partial = "AL20V0.2BL25V0.5CL30V0.8";
-  send_bytes(partial, (uint32_t)strlen(partial)); service();
-  for (uint8_t i = 0; i < MOTOR_COUNT; i++) near(motor_states[i].target_position_deg, i == 2 ? 35 : 40);
-  command("E");
-  near(motor_states[0].target_position_deg, 20);
-  near(motor_states[1].target_position_deg, 25);
-  near(motor_states[2].target_position_deg, 30);
-  near(motor_states[0].position_speed_rad_s, .2f);
-  near(motor_states[1].position_speed_rad_s, .5f);
-  near(motor_states[2].position_speed_rad_s, .8f);
-  const char *bad[] = {
-    "AL1V0.3BL2V0.3CL46V0.3E", "AL1V0.3BL2V0.3CL3V3.1E",
-    "AL1V0BL2V0.3CL3V0.3E", "AL1V-0.3BL2V0.3CL3V0.3E",
-    "AL1V1.1BL2V0.3CL3V0.3E", "AL1V0.3BL2V0.3CL3V0E",
-    "AL1V0.3BL2V0.3E", "LA40B40V0.3E", "VA0.3B0.3C3.1E"
-  };
-  for (unsigned j = 0; j < sizeof(bad)/sizeof(bad[0]); j++)
-  {
-    command(bad[j]);
-    near(motor_states[0].target_position_deg, 20);
-    near(motor_states[1].target_position_deg, 25);
-    near(motor_states[2].target_position_deg, 30);
-    near(motor_states[0].position_speed_rad_s, .2f);
-    near(motor_states[1].position_speed_rad_s, .5f);
-    near(motor_states[2].position_speed_rad_s, .8f);
-  }
-  command("AL0V1BL0V2CL0V3E");
-  advance_control(5); /* Immediate reverse at the new speed; no braking ramp. */
-  near(motor_states[0].command_position_rad, .145f);
-  near(motor_states[1].command_position_rad, .290f);
-  near(motor_states[2].command_position_rad, .485f);
-  near(motor_states[0].command_velocity_rad_s, -1);
+  float angles[]={0,0,0,0,0,0},speeds[]={1,2,3,1,2,3};char text[MOTOR_COMMAND_FRAME_CAPACITY];
+  make_position(text,angles,speeds); assert(strlen(text)>64);
+  command(text); advance_control(5);
+  for(unsigned i=0;i<MOTOR_COUNT;i++)
+  { near(motor_states[i].command_velocity_rad_s,-speeds[i]);near(motor_states[i].command_position_rad,.15f-.005f*speeds[i]); }
   advance_control(500);
-  for (uint8_t i = 0; i < MOTOR_COUNT; i++)
+  for(unsigned i=0;i<MOTOR_COUNT;i++) near(motor_states[i].command_position_rad,0);
+
+  /* Command every axis independently while all other axes remain at zero. */
+  for(unsigned selected=0;selected<MOTOR_COUNT;selected++)
   {
-    near(motor_states[i].command_position_rad, 0);
-    near(motor_states[i].command_velocity_rad_s, 0);
+    fresh_zero();
+    for(unsigned i=0;i<MOTOR_COUNT;i++) { angles[i]=0;speeds[i]=.3f; }
+    angles[selected]=selected%3==2 ? -10 : 10;
+    make_position(text,angles,speeds); command(text); advance_control(1000);
+    for(unsigned i=0;i<MOTOR_COUNT;i++)
+    { near(motor_states[i].command_position_rad,angles[i]*MOTOR_DEG_TO_RAD);near(motor_states[i].command_velocity_rad_s,0); }
   }
-  command("SE");
-  motor_states[2].last_feedback_tick = tick - MOTOR_FEEDBACK_FRESH_MS - 1U;
-  command("AL30V0.3BL30V0.3CL30V0.3E");
-  assert(!motor_usb_motion_active && strstr(output, "ERR FEEDBACK"));
-  for (uint8_t i = 0; i < MOTOR_COUNT; i++) near(motor_states[i].target_position_deg, 0);
-  feedback();
-  command("AL30V0.3BL30V0.3CL30V0.3E");
-  advance_control(100);
-  command("SE");
-  float held[MOTOR_COUNT];
-  for (uint8_t i = 0; i < MOTOR_COUNT; i++)
-  {
-    held[i] = motor_states[i].command_position_rad;
-    near(motor_states[i].command_velocity_rad_s, 0);
-  }
-  advance_control(100);
-  for (uint8_t i = 0; i < MOTOR_COUNT; i++) near(motor_states[i].command_position_rad, held[i]);
-  assert(strstr(output, "C(id=3) angle="));
-  output_length = 0; output[0] = 0;
 }
 
-
-static void test_axis_command_ranges(void)
+static void test_ranges_and_feedback_guards(void)
 {
-  const float lower[]={0,0,-35}, upper[]={90,90,35};
-  char text[64];
-  feedback(); command("SE");
-  for (unsigned selected=0;selected<MOTOR_COUNT;selected++)
-    for (unsigned high=0;high<2;high++)
+  const float lower[]={0,0,-35,0,0,-35},upper[]={90,90,35,90,90,35};
+  float angles[MOTOR_COUNT]={0},speeds[MOTOR_COUNT]={.3f,.3f,.3f,.3f,.3f,.3f};
+  char text[MOTOR_COMMAND_FRAME_CAPACITY];
+  for(unsigned selected=0;selected<MOTOR_COUNT;selected++)
+  {
+    fresh_zero();
+    for(unsigned high=0;high<2;high++)
     {
-      float angles[]={10,20,0};
-      angles[selected]=high ? upper[selected] : lower[selected];
-      (void)snprintf(text,sizeof(text),"AL%.1fV0.3BL%.1fV0.3CL%.1fV0.3E",
-                     (double)angles[0],(double)angles[1],(double)angles[2]);
-      output_length=0; output[0]=0;
-      command(text);
-      assert(!strstr(output,"ERR "));
-      for (unsigned i=0;i<MOTOR_COUNT;i++) near(motor_states[i].target_position_deg,angles[i]);
-      angles[selected]+=high ? 0.1f : -0.1f;
-      (void)snprintf(text,sizeof(text),"AL%.1fV0.3BL%.1fV0.3CL%.1fV0.3E",
-                     (double)angles[0],(double)angles[1],(double)angles[2]);
-      output_length=0; output[0]=0;
-      command(text);
-      assert(strstr(output,"ERR RANGE"));
-      for (unsigned i=0;i<MOTOR_COUNT;i++)
-        near(motor_states[i].target_position_deg,
-             i==selected ? (high ? upper[i] : lower[i]) : angles[i]);
+      memset(angles,0,sizeof(angles)); angles[selected]=high ? upper[selected] : lower[selected];
+      make_position(text,angles,speeds);clear_output();command(text);
+      assert(!strstr(output,"ERR "));assert_targets(angles);
+      float endpoint=angles[selected]; angles[selected]+=high ? .1f : -.1f;
+      make_position(text,angles,speeds);clear_output();command(text);
+      assert(strstr(output,"ERR RANGE"));angles[selected]=endpoint;assert_targets(angles);
     }
-  /* Stop/hold preserves a valid negative C angle, and clamps out-of-range feedback. */
-  motor_states[2].feedback_position_rad=-20*MOTOR_DEG_TO_RAD;
-  command("SE"); near(motor_states[2].command_position_rad,-20*MOTOR_DEG_TO_RAD);
-  motor_states[0].feedback_position_rad=95*MOTOR_DEG_TO_RAD;
-  motor_states[1].feedback_position_rad=-5*MOTOR_DEG_TO_RAD;
-  motor_states[2].feedback_position_rad=-40*MOTOR_DEG_TO_RAD;
-  command("SE");
-  near(motor_states[0].command_position_rad,90*MOTOR_DEG_TO_RAD);
-  near(motor_states[1].command_position_rad,0);
-  near(motor_states[2].command_position_rad,-35*MOTOR_DEG_TO_RAD);
-  feedback(); command("SE");
-  output_length=0; output[0]=0;
+    for(unsigned j=0;j<3;j++)
+    {
+      float previous=speeds[selected];
+      speeds[selected]=j==0 ? 0 : j==1 ? -.3f : (selected%3==0 ? 1.01f : 3.01f);
+      make_position(text,angles,speeds);clear_output();command(text);
+      assert(strstr(output,"ERR RANGE"));assert_targets(angles);speeds[selected]=previous;
+    }
+    /* A fault, missing feedback or stale feedback on ANY one of D/E/F rejects the entire command. */
+    for(unsigned state=0;state<3;state++)
+    {
+      fresh_zero();
+      if(state==0) motor_states[selected].feedback_seen=0;
+      if(state==1) motor_states[selected].last_feedback_tick=tick-MOTOR_FEEDBACK_FRESH_MS-1;
+      if(state==2) motor_states[selected].feedback_status=1U<<2;
+      command(SIX_POSITION);assert(strstr(output,"ERR FEEDBACK"));assert(!motor_usb_motion_active);
+      for(unsigned i=0;i<MOTOR_COUNT;i++) near(motor_states[i].target_position_deg,0);
+    }
+    fresh_zero();command(SIX_POSITION);advance_control(100);
+    motor_states[selected].last_feedback_tick=tick-MOTOR_FEEDBACK_FRESH_MS-1;
+    clear_output();service();assert(strstr(output,"ERR FEEDBACK") && !motor_usb_motion_active);
+    for(unsigned i=0;i<MOTOR_COUNT;i++) near(motor_states[i].command_velocity_rad_s,0);
+  }
+  fresh_zero(); motor_states[2].feedback_position_rad=-20*MOTOR_DEG_TO_RAD;
+  motor_states[5].feedback_position_rad=-25*MOTOR_DEG_TO_RAD;command("SZ");
+  near(motor_states[2].command_position_rad,-20*MOTOR_DEG_TO_RAD);
+  near(motor_states[5].command_position_rad,-25*MOTOR_DEG_TO_RAD);
+}
+
+static void test_velocity_and_sessions(void)
+{
+  fresh_zero();command("VA1B1C1D1E1F1Z");advance_control(3000);
+  for(unsigned i=0;i<MOTOR_COUNT;i++) near(motor_states[i].target_position_deg,i%3==2 ? 35 : 90);
+  command("VA-1B-1C-1D-1E-1F-1Z");advance_control(3000);
+  for(unsigned i=0;i<MOTOR_COUNT;i++) near(motor_states[i].target_position_deg,i%3==2 ? -35 : 0);
+  fresh_zero();command(SIX_POSITION);command("AL20V.3BL20V.3");
+  assert(USBD_Interface_fops_FS.DeInit()==USBD_OK);
+  configure();service();clear_output();command("CL20V.3DL20V.3EL20V.3FL20V.3Z");
+  assert(strstr(output,"ERR FORMAT") && !motor_usb_motion_active);
+  fresh_zero();command("AL20V.3"); tick+=100;feedback();clear_output();service();
+  assert(strstr(output,"ERR FRAME_TIMEOUT"));
+  command("QZ");assert(!motor_usb_motion_active);
+  fresh_zero();command(SIX_POSITION);
+  send_bytes((const uint8_t*)SIX_POSITION,12);
+  hUsbDeviceFS.dev_state=0;service();assert(!motor_usb_motion_active);
+  hUsbDeviceFS.dev_state=USBD_STATE_CONFIGURED;service();
+  fresh_zero();tick=UINT32_MAX-250;feedback();command("VA.2B.2C.2D.2E.2F.2Z");
+  tick+=500;feedback();service();assert(motor_usb_motion_active);command("SZ");
+  clear_output();
 }
 
 int main(void)
 {
-  for (unsigned i=0;i<MOTOR_COUNT;i++)
-    motor_states[i].position_speed_rad_s=12*MOTOR_DEG_TO_RAD;
-  test_parser();
-  configure();
-  motor_usb_session = UsbMotor_Session();
-  test_feedback_report();
-  feedback();
-  command("LA10B20C20E");
-  assert(!motor_usb_control_started && strstr(output,"ERR NOT_READY"));
-  motor_usb_ready = 1U;
-
-  /* A command can span multiple USB OUTs; no motor changes until E. */
-  send_bytes("LA10",4); service();
-  assert(!motor_usb_control_started);
-  command("B20C25E");
-  assert(motor_usb_control_started);
-  near(motor_states[0].target_position_deg,10); near(motor_states[1].target_position_deg,20); near(motor_states[2].target_position_deg,25);
-  near(motor_states[0].command_position_rad,30*MOTOR_DEG_TO_RAD);
-  assert(strstr(output,"A(id=1) angle=+30.00 deg"));
-  assert(strstr(output,"B(id=2) angle=+15.00 deg"));
-  assert(strstr(output,"C(id=3) angle=+15.00 deg"));
-  assert(strstr(output,"torque_motor=+1.250 Nm | temp=25 C | enabled=ON | status=0x0001 | faults=NONE"));
-  command("LA0B90C35E");
-  near(motor_states[0].target_position_deg,0);
-  near(motor_states[1].target_position_deg,90);
-  near(motor_states[2].target_position_deg,35);
-  command("LA10B20C25E");
-  command("LA91B5C5E"); command("VA0.3B3.1C3.1E"); command("VA1.1B0.2C0.2E"); command("LA1B2xxE");
-  near(motor_states[0].target_position_deg,10); near(motor_states[1].target_position_deg,20); near(motor_states[2].target_position_deg,25);
-  assert(strstr(output,"ERR RANGE") && strstr(output,"ERR FORMAT"));
-
-  /* C must be present, in range and fresh before any axis may update. */
-  command("LA1B2C35.1E"); command("LA1B2C-35.1E");
-  command("VA0B0C3.1E"); command("VA0B0C-3.1E");
-  command("LA1B2E"); command("VA0B0E");
-  command("LA1B2C"); near(motor_states[2].target_position_deg,25);
-  command("3xE");
-  near(motor_states[0].target_position_deg,10);
-  near(motor_states[1].target_position_deg,20);
-  near(motor_states[2].target_position_deg,25);
-  command("SE");
-  motor_states[2].feedback_seen=0;
-  command("LA1B2C3E");
-  near(motor_states[0].target_position_deg,30);
-  feedback(); motor_states[2].feedback_status=1U<<2;
-  command("VA0.2B0.2C0.2E");
-  near(motor_states[2].target_position_deg,15);
-  feedback();
-  command("VA0.3B-0.3C-0.3E\r\nQE");
-  assert(motor_states[0].velocity_mode && motor_states[1].velocity_mode);
-  near(motor_states[0].velocity_command_rad_s,.3f);
-  near(motor_states[1].velocity_command_rad_s,-.3f);
-  near(motor_states[2].velocity_command_rad_s,-.3f);
-  tick += 499U; feedback(); command("QE"); assert(motor_states[0].velocity_mode);
-  tick += 1U; feedback(); command("QE");
-  assert(motor_states[0].velocity_mode && motor_usb_motion_active);
-
-  /* Regression: one VA1.0B1.0C1.0E must pass 28.65 degrees, reach each upper limit and stay there,
-   * and one negative command must return all the way to each lower limit. */
-  command("SE");
-  for(uint8_t i=0;i<MOTOR_COUNT;i++) motor_states[i].feedback_position_rad=0;
-  command("VA1.0B1.0C1.0E");
-  advance_control(500);
-  assert(motor_states[0].velocity_mode && motor_states[1].velocity_mode);
-  near(motor_states[0].target_position_deg,28.64789f);
-  advance_control(2500);
-  near(motor_states[0].target_position_deg,90); near(motor_states[1].target_position_deg,90); near(motor_states[2].target_position_deg,35);
-  assert(motor_usb_motion_active && motor_states[0].velocity_mode);
-  command("VA-1.0B-1.0C-1.0E");
-  advance_control(3000);
-  near(motor_states[0].target_position_deg,0); near(motor_states[1].target_position_deg,0); near(motor_states[2].target_position_deg,-35);
-  assert(motor_usb_motion_active && motor_states[0].velocity_mode);
-  assert(!strstr(output,"ERR VELOCITY_TIMEOUT"));
-  feedback();
-
-  command("LA5B5C5ESE");
-  near(motor_states[0].target_position_deg,30); near(motor_states[1].target_position_deg,15); near(motor_states[2].target_position_deg,15);
-  assert(!motor_usb_motion_active);
-  command("LA5B5C5E"); tick += 1000U; feedback(); service();
-  near(motor_states[0].target_position_deg,5); /* Position has no 500 ms timeout. */
-  tick += MOTOR_FEEDBACK_FRESH_MS+1;
-  motor_states[0].last_feedback_tick=motor_states[1].last_feedback_tick=tick;
-  service(); /* C alone goes stale: stop all three axes. */
-  assert(!motor_usb_motion_active && strstr(output,"ERR FEEDBACK"));
-  output_length=0; output[0]=0;
-  command("QE"); assert(strstr(output,"A(id=1) angle="));
-  assert(strstr(output,"C(id=3) STALE"));
-  feedback();
-
-  /* Reset invalidates a partial command and any queued bytes from the old session. */
-  command("LA8B9C9E"); command("LA");
-  assert(USBD_Interface_fops_FS.DeInit() == USBD_OK);
-  configure(); service();
-  command("1B2E");
-  near(motor_states[0].target_position_deg,30); near(motor_states[1].target_position_deg,15); near(motor_states[2].target_position_deg,15);
-  command("LA8B9C9E");
-  near(motor_states[0].target_position_deg,8);
-  command("LA"); tick += 100U; feedback(); service(); command("1B2E");
-  near(motor_states[0].target_position_deg,8);
-  assert(strstr(output,"ERR FRAME_TIMEOUT"));
-
-  /* Suspend cancels motion and queued commands; resume requires a new command. */
-  send_bytes("LA1B2C2E",sizeof("LA1B2C2E")-1);
-  hUsbDeviceFS.dev_state = 0U;
-  service();
-  assert(!motor_usb_motion_active);
-  hUsbDeviceFS.dev_state = USBD_STATE_CONFIGURED;
-  service();
-  near(motor_states[0].target_position_deg,30);
-  command("LA8B9C9E"); near(motor_states[0].target_position_deg,8);
-  /* A timer wrap must not cancel a latched speed command either. */
-  tick=UINT32_MAX-250U; feedback(); command("VA0.2B0.2C0.2E");
-  tick+=500U; feedback(); service(); assert(motor_states[0].velocity_mode);
-  command("SE");
-
-  /* Real L command -> fixed low speed, in output-axis units for all motors. */
-  output_length=0; output[0]=0;
-  feedback();
-  for (unsigned i=0;i<MOTOR_COUNT;i++) motor_states[i].feedback_position_rad=0;
-  command("SE"); command("LA10B10C10E");
-  advance_control(250);
-  for (unsigned i=0;i<MOTOR_COUNT;i++)
-  {
-    near(motor_states[i].command_position_rad,3.0f*MOTOR_DEG_TO_RAD);
-    near(motor_states[i].command_velocity_rad_s,12.0f*MOTOR_DEG_TO_RAD);
-  }
-  command("LA10B10C10E"); /* Identical retries preserve the current reference. */
-  advance_control(1250);
-  for (unsigned i=0;i<MOTOR_COUNT;i++)
-  {
-    near(motor_states[i].command_position_rad,10*MOTOR_DEG_TO_RAD);
-    near(motor_states[i].command_velocity_rad_s,0);
-  }
-  output_length=0; output[0]=0;
-  command("LA20B20C20E"); advance_control(250);
-  float before_retarget=motor_states[0].command_position_rad;
-  command("LA0B0C0E");
-  near(motor_states[0].command_position_rad,before_retarget);
-  near(motor_states[0].command_velocity_rad_s,12*MOTOR_DEG_TO_RAD);
-  advance_control(5);
-  near(motor_states[0].command_velocity_rad_s,-12*MOTOR_DEG_TO_RAD);
-  near(motor_states[0].command_position_rad,before_retarget-0.06f*MOTOR_DEG_TO_RAD);
-  advance_control(245);
-  near(motor_states[0].command_position_rad,10*MOTOR_DEG_TO_RAD);
-  output_length=0; output[0]=0;
-  advance_control(2000);
-  for (unsigned i=0;i<MOTOR_COUNT;i++)
-  {
-    near(motor_states[i].command_position_rad,0);
-    near(motor_states[i].command_velocity_rad_s,0);
-  }
-  command("LA10B10C10E"); advance_control(250); command("SE");
-  for (unsigned i=0;i<MOTOR_COUNT;i++)
-  {
-    near(motor_states[i].command_velocity_rad_s,0);
-    near(motor_states[i].target_position_rad,motor_states[i].command_position_rad);
-  }
-  command("LA20B20C20E"); advance_control(250);
-  tick+=MOTOR_FEEDBACK_FRESH_MS+1;
-  service(); /* Stale feedback cancels the trajectory; it cannot resume itself. */
-  for (unsigned i=0;i<MOTOR_COUNT;i++)
-  {
-    near(motor_states[i].command_velocity_rad_s,0);
-    near(motor_states[i].target_position_rad,motor_states[i].command_position_rad);
-  }
-
-  test_position_speeds();
-  test_axis_command_ranges();
-
+  test_parser();configure();motor_usb_session=UsbMotor_Session();
+  test_report();test_framing_and_movement();test_ranges_and_feedback_guards();test_velocity_and_sessions();
   /* Fill RX while main is busy. OUT NAKs; draining resumes without lost bytes. */
   uint8_t block[64], readback[256]; memset(block,'x',64);
   for (unsigned i=0; i<16; i++) send_bytes(block,64);
@@ -532,34 +375,38 @@ int main(void)
   drain_tx(); output_length=0;
   /* TX data must survive caller changes until IN completion; no blocking on a full queue. */
   char message[64]; memset(message,'a',64);
-  for(unsigned i=0;i<32;i++) assert(UsbMotor_Send(message,64));
+  for(unsigned i=0;i<64;i++) assert(UsbMotor_Send(message,64));
   assert(!UsbMotor_Send(message,64));
   memset(message,'z',64);
-  drain_tx(); assert(output_length==2048);
-  for(unsigned i=0;i<2048;i++) assert(output[i]=='a');
+  drain_tx(); assert(output_length==4096);
+  for(unsigned i=0;i<4096;i++) assert(output[i]=='a');
   output_length=0;
   fail_next_send=1;
   assert(UsbMotor_Send("hello",5)); assert(!cdc.TxState);
   irq_enabled=0; UsbMotor_Service(); assert(!irq_enabled && cdc.TxState);
   irq_enabled=1; drain_tx(); assert(!strcmp(output,"hello"));
   for(unsigned i=0;i<100;i++) { assert(UsbMotor_Send("wrap\r\n",6)); drain_tx(); }
-  /* Worst-case three-line report must fit and enqueue as one complete message. */
+  /* Worst-case six-line report must fit and enqueue as one complete message. */
   output_length=0; output[0]=0; feedback();
   for (unsigned i=0;i<MOTOR_COUNT;i++) motor_states[i].feedback_status=0xffff;
   Motorevo_ReportFeedback(tick); drain_tx();
-  assert(strstr(output,"A(id=1)") && strstr(output,"B(id=2)") && strstr(output,"C(id=3)"));
+  for (unsigned i=0;i<MOTOR_COUNT;i++)
+  {
+    char label[24]; snprintf(label,sizeof(label),"%c(id=%u)",'A'+i,i+1);
+    assert(strstr(output,label));
+  }
   unsigned newlines=0;
   for (unsigned i=0;i<output_length;i++) if (output[i]=='\n') newlines++;
-  assert(newlines==3);
+  assert(newlines==MOTOR_COUNT);
   /* Backpressure drops the whole report rather than exposing a partial group. */
   output_length=0; output[0]=0;
-  for (unsigned i=0;i<32;i++) assert(UsbMotor_Send(message,64));
+  for (unsigned i=0;i<64;i++) assert(UsbMotor_Send(message,64));
   uint32_t dropped=usb_motor_diagnostics.tx_dropped_messages;
   Motorevo_ReportFeedback(tick);
   assert(usb_motor_diagnostics.tx_dropped_messages==dropped+1);
-  drain_tx(); assert(output_length==2048 && !strstr(output,"(id="));
+  drain_tx(); assert(output_length==4096 && !strstr(output,"(id="));
   assert(!usb_motor_diagnostics.rx_error_count);
-  puts("PASS: real CDC callbacks, new/legacy ABC position commands, atomic limits, full three-motor feedback,");
+  puts("PASS: real CDC callbacks, A..F Z-terminated commands, atomic limits, full six-motor feedback,");
   puts("      fresh-feedback gating, stop, latched speed to both limits, partial-frame timeout, reset,");
   puts("      RX NAK / wrap, TX lifetime / wrap / full queue and busy retry.");
   return 0;

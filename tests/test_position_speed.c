@@ -57,8 +57,8 @@ static void step(MotorState_t *motor, unsigned milliseconds)
 
 static void test_full_move(unsigned index, int reverse, float speed, unsigned duration)
 {
-  float lower = index == 2 ? -35 : 0;
-  float upper = index == 2 ? 35 : 90;
+  float lower = index % 3 == 2 ? -35 : 0;
+  float upper = index % 3 == 2 ? 35 : 90;
   MotorState_t motor = axis(index, reverse ? upper : lower, reverse ? lower : upper, speed);
   float sign = reverse ? -1 : 1;
   float origin = motor.command_position_rad;
@@ -116,12 +116,12 @@ int main(void)
 {
   for (unsigned index = 0; index < MOTOR_COUNT; index++)
   {
-    test_full_move(index, 0, .3f, index == 2 ? 4075 : 5240);
-    test_full_move(index, 1, .3f, index == 2 ? 4075 : 5240);
-    test_full_move(index, 0, 1, index == 2 ? 1225 : 1575);
-    test_full_move(index, 1, 1, index == 2 ? 1225 : 1575);
+    test_full_move(index, 0, .3f, index % 3 == 2 ? 4075 : 5240);
+    test_full_move(index, 1, .3f, index % 3 == 2 ? 4075 : 5240);
+    test_full_move(index, 0, 1, index % 3 == 2 ? 1225 : 1575);
+    test_full_move(index, 1, 1, index % 3 == 2 ? 1225 : 1575);
     test_retarget_and_jitter(index);
   }
-  puts("PASS: A/B 0<->90 and C -35<->35 deg at 0.3 and 1 rad/s, first-tick constant speed,");
+  puts("PASS: A/B/D/E 0<->90 and C/F -35<->35 deg at 0.3 and 1 rad/s, first-tick constant speed,");
   puts("      endpoint hold, immediate reverse/speed changes, jitter and native MIT frames.");
 }

@@ -7,7 +7,7 @@
 #include <string.h>
 
 #define RX_SIZE 1024U
-#define TX_SIZE 2048U
+#define TX_SIZE 4096U /* Entire worst-case six-axis report must fit atomically. */
 #define TX_CHUNK 256U
 extern USBD_HandleTypeDef hUsbDeviceFS;
 volatile UsbMotorDiagnostics usb_motor_diagnostics;

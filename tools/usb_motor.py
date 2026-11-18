@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Control DogH7's three motors via native USB CDC; Python standard library only."""
+"""Control DogH7's six motors via native USB CDC; Python standard library only."""
 import argparse
 import glob
 import math
@@ -12,33 +12,34 @@ import time
 from usb_cdc import UsbCdcPort
 
 
+AXES = "ABCDEF"
+POSITION_LIMITS = ((0, 90), (0, 90), (-35, 35)) * 2
+SPEED_LIMITS = (1, 3, 3) * 2
+
+
 def validate(command):
-    if command in ("SE", "QE"):
+    if command in ("SZ", "QZ"):
         return command
     decimal = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)"
     position = re.fullmatch(
-        "".join(rf"{axis}L({decimal})V({decimal})" for axis in "ABC") + "E",
-        command,
-    ) or re.fullmatch(
-        "".join(rf"L{axis}({decimal})V{axis}({decimal})" for axis in "ABC") + "E",
-        command,
+        "".join(rf"{axis}L({decimal})V({decimal})" for axis in AXES) + "Z", command,
     )
-    legacy = re.fullmatch(rf"([LV])A({decimal})B({decimal})C({decimal})E", command)
-    if len(command) >= 64 or (position is None and legacy is None):
-        raise ValueError("命令格式：AL30V0.3BL30V0.3CL30V0.3E、VA0.3B0.3C0.3E、SE 或 QE")
-    numbers = list(map(float, position.groups() if position else legacy.group(2, 3, 4)))
+    velocity = re.fullmatch(
+        "V" + "".join(rf"{axis}({decimal})" for axis in AXES) + "Z", command,
+    )
+    if len(command) > 256 or (position is None and velocity is None):
+        raise ValueError("命令格式：AL30V0.3BL30V0.3CL30V0.3DL30V0.3EL30V0.3FL30V0.3Z、VA0B0C0D0E0F0Z、SZ 或 QZ")
+    numbers = list(map(float, (position or velocity).groups()))
     if not all(map(math.isfinite, numbers)):
         raise ValueError("数值必须有限")
-    if position or legacy[1] == "L":
-        angles = numbers[::2] if position else numbers
+    if position:
         if not all(lower <= angle <= upper for angle, (lower, upper) in
-                   zip(angles, ((0, 90), (0, 90), (-35, 35)))):
-            raise ValueError("A、B 角度范围为 0～90 度，C 为 -35～35 度")
-        if position and not all(0 < speed <= limit for speed, limit in
-                                zip(numbers[1::2], (1, 3, 3))):
-            raise ValueError("位置速度须为正数：A ≤1 rad/s，B、C ≤3 rad/s")
-    elif not all(-limit <= speed <= limit for speed, limit in zip(numbers, (1, 3, 3))):
-        raise ValueError("输出轴速度范围：A ±1 rad/s，B/C ±3 rad/s")
+                   zip(numbers[::2], POSITION_LIMITS)):
+            raise ValueError("A/B/D/E 角度范围为 0～90 度，C/F 为 -35～35 度")
+        if not all(0 < speed <= limit for speed, limit in zip(numbers[1::2], SPEED_LIMITS)):
+            raise ValueError("位置速度须为正数：A/D ≤1 rad/s，B/C/E/F ≤3 rad/s")
+    elif not all(-limit <= speed <= limit for speed, limit in zip(numbers, SPEED_LIMITS)):
+        raise ValueError("输出轴速度范围：A/D ±1 rad/s，B/C/E/F ±3 rad/s")
     return command
 
 
@@ -59,7 +60,7 @@ def write_all(fd, data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", help="例如 /dev/ttyACM0；默认寻找唯一 CDC 端口")
-    parser.add_argument("--command", default="QE", help="默认 QE 只查询电机反馈")
+    parser.add_argument("--command", default="QZ", help="默认 QZ 只查询电机反馈")
     parser.add_argument("--seconds", type=float, default=2.0, help="接收持续秒数，默认 2")
     parser.add_argument("--rate", type=float, help="可选速度命令重发频率 Hz；默认只发送一次")
     args = parser.parse_args()
@@ -115,8 +116,8 @@ def main():
     finally:
         if velocity:
             try:
-                write_all(link.fd, b"SE")
-                print("已发送 SE，结束速度运动并保持当前位置", flush=True)
+                write_all(link.fd, b"SZ")
+                print("已发送 SZ，结束速度运动并保持当前位置", flush=True)
             except (OSError, TimeoutError) as error:
                 print(f"停止指令发送失败：{error}；请确认电机状态，速度指令会保持到限位或停止", file=sys.stderr)
         link.close()

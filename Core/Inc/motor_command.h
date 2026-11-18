@@ -5,18 +5,18 @@
 
 typedef enum { MOTOR_COMMAND_POSITION, MOTOR_COMMAND_VELOCITY,
                MOTOR_COMMAND_STOP, MOTOR_COMMAND_QUERY } MotorCommandKind;
-#define MOTOR_COMMAND_AXIS_COUNT (3U)
+#define MOTOR_COMMAND_AXIS_COUNT (6U)
 typedef struct {
   MotorCommandKind kind;
-  float a, b, c;
+  float values[MOTOR_COMMAND_AXIS_COUNT];
   float speeds_rad_s[MOTOR_COMMAND_AXIS_COUNT];
-  uint8_t has_position_speeds; /* 0: legacy L command retains configured speeds. */
 } MotorCommand;
-typedef struct { char data[64]; uint8_t length; uint8_t discard; } MotorCommandParser;
+#define MOTOR_COMMAND_FRAME_CAPACITY (256U) /* Up to 255 bytes before Z. */
+typedef struct { char data[MOTOR_COMMAND_FRAME_CAPACITY]; uint16_t length; uint8_t discard; } MotorCommandParser;
 typedef enum { MOTOR_PARSE_NONE, MOTOR_PARSE_READY, MOTOR_PARSE_ERROR } MotorParseResult;
 
 void MotorCommand_Reset(MotorCommandParser *parser);
-/* Position: AL..V..BL..V..CL..V..E; legacy L forms remain accepted; V requires A/B/C. */
+/* Six ordered axes A..F; Z ends every frame. Position: AL..V..BL..V.....FL..V..Z. */
 MotorParseResult MotorCommand_Feed(MotorCommandParser *parser, uint8_t byte,
                                   MotorCommand *command);
 

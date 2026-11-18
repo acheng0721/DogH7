@@ -39,8 +39,8 @@
 /*
  * 工程功能概览：
  * 1. Echo 固件通过 USB CDC 原样回显，不启动电机；
- * 2. 电机固件通过 USB CDC 接收三电机指令，5 ms 周期生成 MIT 控制量；
- * 3. 三台电机的控制量放入同一个 ID=0x20、DLC=64 的 CAN FD 广播帧；
+ * 2. 电机固件通过 USB CDC 接收六电机指令，5 ms 周期生成 MIT 控制量；
+ * 3. 六台电机的控制量放入同一个 ID=0x20、DLC=64 的 CAN FD 广播帧；
  * 4. 接收电机反馈，用于角度限位、故障诊断和 CAN 超时恢复。
  */
 
@@ -61,10 +61,13 @@
 #define MOTOR1_ID                   (1U)
 #define MOTOR2_ID                   (2U)
 #define MOTOR3_ID                   (3U)
+#define MOTOR4_ID                   (4U)
+#define MOTOR5_ID                   (5U)
+#define MOTOR6_ID                   (6U)
 #define MOTOR_BROADCAST_ID          (0x20U)
 #define MOTOR_BROADCAST_FRAME_SIZE  (64U)
 
-/* A/B 输出轴按用户观察的顺时针为正；C 默认沿用 B 方向；倍率取正，方向在控制和反馈中统一换算。 */
+/* D/E/F 分别沿用 A/B/C 的输出轴方向；倍率取正，在控制和反馈中统一换算。 */
 #define MOTOR1_GEAR_RATIO           (3.0f) /* 电机转 3 圈，输出轴转 1 圈 */
 #define MOTOR2_GEAR_RATIO           (1.0f)
 #define MOTOR3_GEAR_RATIO           (1.0f) /* C 无额外减速 */
@@ -108,12 +111,28 @@
 #define MOTOR3_POSITION_MAX_DEG      ( 35.0f)
 #define MOTOR_VELOCITY_LIMIT_RAD_S   ( 3.0f)  /* 电机侧速度上限；输出轴上限需除以减速比 */
 /* 位置命令按指定速度推进输出轴参考，不使用加减速规划。
- * 启动时默认 20 deg/s；新格式可逐轴指定速度，旧格式沿用当前配置。
+ * 位置命令每路必须指定速度；启动时的默认状态为 20 deg/s。
  * A 在封包时自动乘外接减速比 3。
  */
 #define MOTOR1_POSITION_SPEED_DEG_S  (20.0f)
 #define MOTOR2_POSITION_SPEED_DEG_S  (20.0f)
 #define MOTOR3_POSITION_SPEED_DEG_S  (20.0f)
+/* 4/5/6 号分别复用 1/2/3 号的输出轴坐标、减速比、限位和默认速度。 */
+#define MOTOR4_GEAR_RATIO              MOTOR1_GEAR_RATIO
+#define MOTOR4_DIRECTION               MOTOR1_DIRECTION
+#define MOTOR4_POSITION_MIN_DEG        MOTOR1_POSITION_MIN_DEG
+#define MOTOR4_POSITION_MAX_DEG        MOTOR1_POSITION_MAX_DEG
+#define MOTOR4_POSITION_SPEED_DEG_S    MOTOR1_POSITION_SPEED_DEG_S
+#define MOTOR5_GEAR_RATIO              MOTOR2_GEAR_RATIO
+#define MOTOR5_DIRECTION               MOTOR2_DIRECTION
+#define MOTOR5_POSITION_MIN_DEG        MOTOR2_POSITION_MIN_DEG
+#define MOTOR5_POSITION_MAX_DEG        MOTOR2_POSITION_MAX_DEG
+#define MOTOR5_POSITION_SPEED_DEG_S    MOTOR2_POSITION_SPEED_DEG_S
+#define MOTOR6_GEAR_RATIO              MOTOR3_GEAR_RATIO
+#define MOTOR6_DIRECTION               MOTOR3_DIRECTION
+#define MOTOR6_POSITION_MIN_DEG        MOTOR3_POSITION_MIN_DEG
+#define MOTOR6_POSITION_MAX_DEG        MOTOR3_POSITION_MAX_DEG
+#define MOTOR6_POSITION_SPEED_DEG_S    MOTOR3_POSITION_SPEED_DEG_S
 #define MOTOR_MIT_KP                 (30.0f)  /* MIT 位置刚度，Nm/rad */
 #define MOTOR_MIT_KD                 ( 2.0f)  /* MIT 速度阻尼，Nm/(rad/s) */
 #define MOTOR_MIT_TORQUE             ( 0.0f)  /* MIT 前馈扭矩，Nm */
@@ -141,7 +160,7 @@
 #define MOTOR_FEEDBACK_FRESH_MS         (50U)   /* 角度显示和故障恢复只使用近期反馈 */
 #define MOTOR_RECOVERY_ENABLE_DELAY_MS  (10U)   /* 清错后非阻塞等待再使能 */
 #define MOTOR_BUS_OFF_RETRY_MS          (20U)
-#define MOTOR_USB_FEEDBACK_PERIOD_MS    (20U) /* 50 Hz 输出三台电机解包后的完整反馈 */
+#define MOTOR_USB_FEEDBACK_PERIOD_MS    (20U) /* 50 Hz 输出六台电机解包后的完整反馈 */
 #define MOTOR_USB_FRAME_TIMEOUT_MS      (100U)
 
 
@@ -271,6 +290,42 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .position_min_deg = MOTOR3_POSITION_MIN_DEG,
     .position_max_deg = MOTOR3_POSITION_MAX_DEG,
     .position_speed_rad_s = MOTOR3_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
+    .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
+    .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
+    .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
+  },
+  {
+    .id = MOTOR4_ID,
+    .range = &motor1_range,
+    .gear_ratio = MOTOR4_GEAR_RATIO,
+    .direction = MOTOR4_DIRECTION,
+    .position_min_deg = MOTOR4_POSITION_MIN_DEG,
+    .position_max_deg = MOTOR4_POSITION_MAX_DEG,
+    .position_speed_rad_s = MOTOR4_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
+    .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
+    .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
+    .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
+  },
+  {
+    .id = MOTOR5_ID,
+    .range = &motor2_range,
+    .gear_ratio = MOTOR5_GEAR_RATIO,
+    .direction = MOTOR5_DIRECTION,
+    .position_min_deg = MOTOR5_POSITION_MIN_DEG,
+    .position_max_deg = MOTOR5_POSITION_MAX_DEG,
+    .position_speed_rad_s = MOTOR5_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
+    .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
+    .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
+    .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
+  },
+  {
+    .id = MOTOR6_ID,
+    .range = &motor3_range,
+    .gear_ratio = MOTOR6_GEAR_RATIO,
+    .direction = MOTOR6_DIRECTION,
+    .position_min_deg = MOTOR6_POSITION_MIN_DEG,
+    .position_max_deg = MOTOR6_POSITION_MAX_DEG,
+    .position_speed_rad_s = MOTOR6_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
     .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
@@ -416,7 +471,7 @@ int main(void)
     Error_Handler();
   }
 
-  /* 启动失败时重试通信；未确认三台电机的模式前不使能。 */
+  /* 启动失败时重试通信；未确认六台电机的模式前不使能。 */
   Motorevo_DelayWithFeedback(MOTOR_STARTUP_SETTLE_MS);
   for (;;)
   {
@@ -986,7 +1041,7 @@ static HAL_StatusTypeDef Motorevo_RestartFdcan(void)
   return HAL_FDCAN_Start(&hfdcan1);
 }
 
-/* SE、USB 会话变化及模式切换取消速度参考。 */
+/* SZ、USB 会话变化及模式切换取消速度参考。 */
 static void Motorevo_ResetPositionReference(MotorState_t *motor)
 {
   motor->command_velocity_rad_s = 0.0f;
@@ -1427,7 +1482,7 @@ static void Motorevo_ReportFeedback(uint32_t now)
     if (n < 0 || (size_t)n >= sizeof(message) - used) return;
     used += (size_t)n;
   }
-  /* A/B/C share one timestamp; enqueue the complete report atomically, never wait for USB. */
+  /* A/B/C/D/E/F share one timestamp; enqueue the complete report atomically, never wait for USB. */
   (void)UsbMotor_Send(message, (uint32_t)used);
 }
 
@@ -1447,8 +1502,8 @@ static void Motorevo_ApplyUsbCommand(const MotorCommand *command, uint32_t now)
   }
   if (motor_usb_ready == 0U)
   { Motorevo_UsbError("ERR NOT_READY\r\n"); return; }
-  const float values[MOTOR_COUNT] = {command->a, command->b, command->c};
-  /* Validate all three motors before updating any target. */
+  const float *values = command->values;
+  /* Validate all six motors before updating any target. */
   for (uint8_t i = 0U; i < MOTOR_COUNT; i++)
   {
     float min_value, max_value;
@@ -1463,7 +1518,7 @@ static void Motorevo_ApplyUsbCommand(const MotorCommand *command, uint32_t now)
       min_value = -max_value;
     }
     if (!(values[i] >= min_value && values[i] <= max_value) ||
-        (command->kind == MOTOR_COMMAND_POSITION && command->has_position_speeds != 0U &&
+        (command->kind == MOTOR_COMMAND_POSITION &&
          !(command->speeds_rad_s[i] > 0.0f &&
            command->speeds_rad_s[i] <= MOTOR_VELOCITY_LIMIT_RAD_S / motor_states[i].gear_ratio)))
     { Motorevo_UsbError("ERR RANGE\r\n"); return; }
@@ -1492,8 +1547,7 @@ static void Motorevo_ApplyUsbCommand(const MotorCommand *command, uint32_t now)
     {
       motor->target_position_deg = values[i];
       motor->target_position_rad = values[i] * MOTOR_DEG_TO_RAD;
-      if (command->has_position_speeds != 0U)
-        motor->position_speed_rad_s = command->speeds_rad_s[i];
+      motor->position_speed_rad_s = command->speeds_rad_s[i];
     }
   }
   motor_usb_control_started = motor_usb_motion_active = 1U;
