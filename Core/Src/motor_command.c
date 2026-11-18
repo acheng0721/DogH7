@@ -43,6 +43,20 @@ static int parse(const char *data, MotorCommand *command)
   {
     result.kind = data[0] == 'S' ? MOTOR_COMMAND_STOP : MOTOR_COMMAND_QUERY;
   }
+  else if (data[0] == 'A')
+  {
+    /* AL30V0.3BL30V0.3CL30V0.3, followed by the stream terminator E. */
+    const char *p = data;
+    float *values[MOTOR_COMMAND_AXIS_COUNT] = {&result.a, &result.b, &result.c};
+    result.kind = MOTOR_COMMAND_POSITION;
+    result.has_position_speeds = 1U;
+    for (uint8_t i = 0U; i < MOTOR_COMMAND_AXIS_COUNT; i++)
+    {
+      if (*p++ != (char)('A' + i) || *p++ != 'L' || !decimal(&p, values[i]) ||
+          *p++ != 'V' || !decimal(&p, &result.speeds_rad_s[i])) return 0;
+    }
+    if (*p != '\0') return 0;
+  }
   else
   {
     if (data[0] != 'L' && data[0] != 'V') return 0;

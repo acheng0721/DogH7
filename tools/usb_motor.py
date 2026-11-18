@@ -17,12 +17,15 @@ def validate(command):
         return command
     decimal = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)"
     position = re.fullmatch(
+        "".join(rf"{axis}L({decimal})V({decimal})" for axis in "ABC") + "E",
+        command,
+    ) or re.fullmatch(
         "".join(rf"L{axis}({decimal})V{axis}({decimal})" for axis in "ABC") + "E",
         command,
     )
     legacy = re.fullmatch(rf"([LV])A({decimal})B({decimal})C({decimal})E", command)
     if len(command) >= 64 or (position is None and legacy is None):
-        raise ValueError("命令格式：LA10VA0.3LB20VB0.3LC0VC0.3E、LA10B20C0E、VA0.3B0.3C0.3E、SE 或 QE")
+        raise ValueError("命令格式：AL30V0.3BL30V0.3CL30V0.3E、VA0.3B0.3C0.3E、SE 或 QE")
     numbers = list(map(float, position.groups() if position else legacy.group(2, 3, 4)))
     if not all(map(math.isfinite, numbers)):
         raise ValueError("数值必须有限")

@@ -16,7 +16,7 @@ typedef struct { char data[64]; uint8_t length; uint8_t discard; } MotorCommandP
 typedef enum { MOTOR_PARSE_NONE, MOTOR_PARSE_READY, MOTOR_PARSE_ERROR } MotorParseResult;
 
 void MotorCommand_Reset(MotorCommandParser *parser);
-/* L accepts LA..VA..LB..VB..LC..VC..E and legacy LA..B..C..E; V requires A/B/C. */
+/* Position: AL..V..BL..V..CL..V..E; legacy L forms remain accepted; V requires A/B/C. */
 MotorParseResult MotorCommand_Feed(MotorCommandParser *parser, uint8_t byte,
                                   MotorCommand *command);
 
