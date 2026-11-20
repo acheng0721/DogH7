@@ -228,7 +228,8 @@ int main(void)
     if (i>=3)
     {
       MotorState_t *base=&motor_states[i-3];
-      assert(m->gear_ratio==base->gear_ratio && m->direction==base->direction);
+      assert(m->gear_ratio==base->gear_ratio);
+      assert(m->direction==(i==3 || i==4 ? -base->direction : base->direction));
       assert(m->position_min_deg==base->position_min_deg && m->position_max_deg==base->position_max_deg);
       assert(!memcmp(m->range,base->range,sizeof(*m->range)));
     }
@@ -253,6 +254,24 @@ int main(void)
         assert(output>=m->position_min_deg && output<=m->position_max_deg);
         assert(fabsf(native_velocity(frames[index])-velocity*0.5f*m->gear_ratio*m->direction)<0.005f);
       }
+
+  /* Motor 4 reverses its target and feedback while retaining 3:1 gearing. */
+  assert(motor_states[3].direction==-1.0f);
+  Motorevo_PackMit(50*MOTOR_DEG_TO_RAD,.3f,30,2,0,&motor_states[3],frames[3]);
+  assert(fabsf(native_position(frames[3])*MOTOR_RAD_TO_DEG+150)<0.03f);
+  assert(fabsf(native_velocity(frames[3])+.9f)<0.005f);
+  feedback(3,150,.9f);
+  assert(fabsf(motor_states[3].feedback_position_rad*MOTOR_RAD_TO_DEG+50)<position_lsb_deg/3+0.0001f);
+  assert(fabsf(motor_states[3].feedback_velocity_rad_s+.3f)<0.005f);
+
+  /* Motor 5 reverses its previous motor-side target and feedback sign. */
+  assert(motor_states[4].direction==1.0f);
+  Motorevo_PackMit(50*MOTOR_DEG_TO_RAD,.3f,30,2,0,&motor_states[4],frames[4]);
+  assert(fabsf(native_position(frames[4])*MOTOR_RAD_TO_DEG-50)<0.03f);
+  assert(fabsf(native_velocity(frames[4])-.3f)<0.005f);
+  feedback(4,-50,-.3f);
+  assert(fabsf(motor_states[4].feedback_position_rad*MOTOR_RAD_TO_DEG+50)<position_lsb_deg+0.0001f);
+  assert(fabsf(motor_states[4].feedback_velocity_rad_s+.3f)<0.005f);
 
   test_six_motor_can();
   puts("PASS: six motor conversions, mirrored settings, CAN slots, startup failures and timeout recovery.");

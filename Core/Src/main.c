@@ -67,7 +67,7 @@
 #define MOTOR_BROADCAST_ID          (0x20U)
 #define MOTOR_BROADCAST_FRAME_SIZE  (64U)
 
-/* D/E/F 分别沿用 A/B/C 的输出轴方向；倍率取正，在控制和反馈中统一换算。 */
+/* D/E 分别与 A/B 方向相反，F 沿用 C；在控制和反馈中统一换算。 */
 #define MOTOR1_GEAR_RATIO           (3.0f) /* 电机转 3 圈，输出轴转 1 圈 */
 #define MOTOR2_GEAR_RATIO           (1.0f)
 #define MOTOR3_GEAR_RATIO           (1.0f) /* C 无额外减速 */
@@ -117,14 +117,14 @@
 #define MOTOR1_POSITION_SPEED_DEG_S  (20.0f)
 #define MOTOR2_POSITION_SPEED_DEG_S  (20.0f)
 #define MOTOR3_POSITION_SPEED_DEG_S  (20.0f)
-/* 4/5/6 号分别复用 1/2/3 号的输出轴坐标、减速比、限位和默认速度。 */
+/* 4/5/6 号复用 1/2/3 号的减速比、限位和默认速度；4、5 号方向取反。 */
 #define MOTOR4_GEAR_RATIO              MOTOR1_GEAR_RATIO
-#define MOTOR4_DIRECTION               MOTOR1_DIRECTION
+#define MOTOR4_DIRECTION               (-MOTOR1_DIRECTION) /* 4 号相对原方向取反 */
 #define MOTOR4_POSITION_MIN_DEG        MOTOR1_POSITION_MIN_DEG
 #define MOTOR4_POSITION_MAX_DEG        MOTOR1_POSITION_MAX_DEG
 #define MOTOR4_POSITION_SPEED_DEG_S    MOTOR1_POSITION_SPEED_DEG_S
 #define MOTOR5_GEAR_RATIO              MOTOR2_GEAR_RATIO
-#define MOTOR5_DIRECTION               MOTOR2_DIRECTION
+#define MOTOR5_DIRECTION               (-MOTOR2_DIRECTION) /* 5 号相对原方向取反 */
 #define MOTOR5_POSITION_MIN_DEG        MOTOR2_POSITION_MIN_DEG
 #define MOTOR5_POSITION_MAX_DEG        MOTOR2_POSITION_MAX_DEG
 #define MOTOR5_POSITION_SPEED_DEG_S    MOTOR2_POSITION_SPEED_DEG_S
