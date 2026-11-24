@@ -80,6 +80,25 @@
             "armToolchainPath": "${env:HOME}/.local/share/dogh7-tools/bin",
             "configFiles": ["${workspaceFolder}/openocd.cfg"],
             "showDevDebugOutput": "raw"
+        },
+        {
+            "name": "Motor 1 Calibration with OpenOCD",
+            "type": "cortex-debug",
+            "request": "launch",
+            "cwd": "${workspaceFolder}",
+            "executable": "${workspaceFolder}/build/Motor1Calibration/DogH7.elf",
+            "servertype": "openocd",
+            "device": "STM32H743ZI",
+            "serverpath": "${env:HOME}/.local/share/dogh7-tools/bin/openocd",
+            "gdbPath": "${env:HOME}/.local/share/dogh7-tools/bin/gdb-multiarch",
+            "armToolchainPath": "${env:HOME}/.local/share/dogh7-tools/bin",
+            "configFiles": [
+                "${workspaceFolder}/openocd.cfg"
+            ],
+            "preLaunchTask": "Build Motor 1 Calibration",
+            "runToEntryPoint": "",
+            "breakAfterReset": false,
+            "showDevDebugOutput": "raw"
         }
     ]
 }

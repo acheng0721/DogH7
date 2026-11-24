@@ -30,6 +30,10 @@
 #include <stdint.h>
 #include <string.h>
 #include "motor_command.h"
+#include "motor_velocity_reference.h"
+#if DOGH7_MOTOR1_CALIBRATION
+#include "motor_homing.h"
+#endif
 #if DOGH7_ECHO_DEMO
 #include "usb_echo_demo.h"
 #else
@@ -57,6 +61,8 @@
  * 电机节点 ID，对应电机参数表中的 Motor ID。
  * 广播帧有 8 个槽位，Motor ID 1~8 分别使用 Byte 0~7、8~15……56~63。
  */
+/* Temporary USB debug view: 0 restores periodic calibration telemetry. */
+#define MOTOR1_CALIBRATION_DEBUG_ONLY (1U)
 #define MOTOR_COUNT                 MOTOR_COMMAND_AXIS_COUNT
 #define MOTOR1_ID                   (1U)
 #define MOTOR2_ID                   (2U)
@@ -68,10 +74,18 @@
 #define MOTOR_BROADCAST_FRAME_SIZE  (64U)
 
 /* D/E 分别与 A/B 方向相反，F 沿用 C；在控制和反馈中统一换算。 */
+#if DOGH7_MOTOR1_CALIBRATION
+/* Single-motor bench setup: the external 3:1 reducer has been removed. */
+#ifndef MOTOR1_CALIBRATION_GEAR_RATIO
+#define MOTOR1_CALIBRATION_GEAR_RATIO (1.0f)
+#endif
+#define MOTOR1_GEAR_RATIO           MOTOR1_CALIBRATION_GEAR_RATIO
+#else
 #define MOTOR1_GEAR_RATIO           (3.0f) /* 电机转 3 圈，输出轴转 1 圈 */
+#endif
 #define MOTOR2_GEAR_RATIO           (1.0f)
 #define MOTOR3_GEAR_RATIO           (1.0f) /* C 无额外减速 */
-#define MOTOR1_DIRECTION            ( 1.0f) /* A 顺时针为正，保留 3 倍减速 */
+#define MOTOR1_DIRECTION            ( 1.0f) /* A 顺时针为正 */
 #define MOTOR2_DIRECTION            (-1.0f) /* B 顺时针为正 */
 #define MOTOR3_DIRECTION            (-1.0f) /* C 暂按 B 安装方向，实机核对 */
 
@@ -112,7 +126,7 @@
 #define MOTOR_VELOCITY_LIMIT_RAD_S   ( 3.0f)  /* 电机侧速度上限；输出轴上限需除以减速比 */
 /* 位置命令按指定速度推进输出轴参考，不使用加减速规划。
  * 位置命令每路必须指定速度；启动时的默认状态为 20 deg/s。
- * A 在封包时自动乘外接减速比 3。
+ * A 在封包时乘配置的外接减速比：六电机版本为 3，直驱标定版本为 1。
  */
 #define MOTOR1_POSITION_SPEED_DEG_S  (20.0f)
 #define MOTOR2_POSITION_SPEED_DEG_S  (20.0f)
@@ -199,6 +213,7 @@ static const MotorevoRange_t motor1_range =
   MOTOR1_TORQUE_MIN, MOTOR1_TORQUE_MAX
 };
 
+#if !DOGH7_MOTOR1_CALIBRATION
 static const MotorevoRange_t motor2_range =
 {
   MOTOR_THETA_MIN, MOTOR_THETA_MAX,
@@ -217,6 +232,8 @@ static const MotorevoRange_t motor3_range =
   MOTOR3_TORQUE_MIN, MOTOR3_TORQUE_MAX
 };
 
+#endif
+
 /*
  * 最近一次收到的电机反馈原始值，可在调试器 Watch 窗口中观察。
  * position_raw 为 16 位；velocity_raw 和 torque_raw 的有效宽度为 12 位。
@@ -227,6 +244,7 @@ typedef struct
   const MotorevoRange_t *range;       /* 该型号电机的 MIT 物理量映射范围 */
   float gear_ratio;                   /* 电机转角幅值 / 外部输出轴转角幅值 */
   float direction;                    /* 输出轴到电机侧的方向系数：+1 或 -1 */
+  float position_zero_rad;             /* 减速和方向换算后的软件零点偏移，断电清零 */
   float position_min_deg;             /* 本电机输出轴的软件角度下限 */
   float position_max_deg;             /* 本电机输出轴的软件角度上限 */
   volatile uint16_t feedback_position_raw;
@@ -238,6 +256,7 @@ typedef struct
   volatile float feedback_velocity_rad_s;  /* 外部输出轴实际速度，单位 rad/s */
   volatile float feedback_torque_nm;       /* 电机侧反馈扭矩，未换算外接齿轮，单位 Nm */
   volatile int16_t feedback_temperature_c; /* 解包后的线圈温度，单位 °C */
+  volatile uint32_t feedback_sequence;
   volatile uint32_t last_feedback_tick;
   volatile uint32_t can_tx_error_count;
   volatile uint32_t last_can_error;
@@ -270,6 +289,7 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
     .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
   },
+#if !DOGH7_MOTOR1_CALIBRATION
   {
     .id = MOTOR2_ID,
     .range = &motor2_range,
@@ -330,6 +350,7 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
     .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
   }
+#endif
 };
 
 /* 以下计数器仅用于调试，不参与控制决策，可直接加入 Watch 窗口。 */
@@ -353,6 +374,18 @@ static uint8_t motor_usb_connected;
 static uint8_t motor_usb_ready;
 static uint8_t motor_usb_control_started; /* 首条有效运动命令前保持零刚度，不自动回零。 */
 static uint8_t motor_usb_motion_active;
+#if DOGH7_MOTOR1_CALIBRATION
+static uint32_t motor1_stationary_since;
+static uint8_t motor1_stationary;
+static MotorHoming motor1_home;
+static float motor1_torque_peak_nm;
+static uint32_t motor1_torque_log_sequence;
+static uint32_t motor1_control_max_gap_ms;
+static const char *motor1_startup_failure_stage;
+static HAL_StatusTypeDef motor1_startup_failure_status;
+static FDCAN_ProtocolStatusTypeDef motor1_startup_protocol;
+static FDCAN_ErrorCountersTypeDef motor1_startup_errors;
+#endif
 #endif
 
 /* USER CODE END PV */
@@ -405,6 +438,9 @@ static HAL_StatusTypeDef Motorevo_RestartFdcan(void);
 #if !DOGH7_ECHO_DEMO
 static void Motorevo_ServiceUsb(uint32_t now);
 static void Motorevo_ReportFeedback(uint32_t now);
+#if DOGH7_MOTOR1_CALIBRATION
+static void Motorevo_RunHoming(uint32_t now, float dt, uint8_t data[8]);
+#endif
 #endif
 
 /* USER CODE END PFP */
@@ -471,7 +507,7 @@ int main(void)
     Error_Handler();
   }
 
-  /* 启动失败时重试通信；未确认六台电机的模式前不使能。 */
+  /* 启动失败时重试通信；确认配置电机的 MIT 模式后才使能。 */
   Motorevo_DelayWithFeedback(MOTOR_STARTUP_SETTLE_MS);
   for (;;)
   {
@@ -481,6 +517,13 @@ int main(void)
       break;
     }
 
+#if DOGH7_MOTOR1_CALIBRATION
+    /* Keep the failing attempt visible while the following retry is in progress. */
+    motor1_startup_failure_stage = motor_startup_stage;
+    motor1_startup_failure_status = status;
+    (void)HAL_FDCAN_GetProtocolStatus(&hfdcan1, &motor1_startup_protocol);
+    (void)HAL_FDCAN_GetErrorCounters(&hfdcan1, &motor1_startup_errors);
+#endif
     /* 重启 CAN 控制器，随后按原周期重试启动。 */
     (void)Motorevo_RestartFdcan();
     Motorevo_DelayWithFeedback(MOTOR_STARTUP_RETRY_MS);
@@ -869,8 +912,8 @@ static void Motorevo_PackMit(float position_ref,
    */
   const MotorevoRange_t *range = motor->range;
   float output_to_motor_scale = motor->gear_ratio * motor->direction;
-  float min_position_rad = (motor->position_min_deg * MOTOR_DEG_TO_RAD) * output_to_motor_scale;
-  float max_position_rad = (motor->position_max_deg * MOTOR_DEG_TO_RAD) * output_to_motor_scale;
+  float min_position_rad = (motor->position_min_deg * MOTOR_DEG_TO_RAD + motor->position_zero_rad) * output_to_motor_scale;
+  float max_position_rad = (motor->position_max_deg * MOTOR_DEG_TO_RAD + motor->position_zero_rad) * output_to_motor_scale;
 
   /* 反向电机的两个限位端点次序相反，排序后用于检查电机侧量化边界。 */
   if (min_position_rad > max_position_rad)
@@ -883,7 +926,8 @@ static void Motorevo_PackMit(float position_ref,
   /* 上层控制量使用输出轴坐标，封包时统一转换到电机侧；通信映射范围保持原值。 */
   position_ref = Motorevo_Clamp(position_ref,
                                 (motor->position_min_deg * MOTOR_DEG_TO_RAD),
-                                (motor->position_max_deg * MOTOR_DEG_TO_RAD)) * output_to_motor_scale;
+                                (motor->position_max_deg * MOTOR_DEG_TO_RAD));
+  position_ref = (position_ref + motor->position_zero_rad) * output_to_motor_scale;
   velocity_ref = Motorevo_Clamp(velocity_ref * output_to_motor_scale,
                                 -MOTOR_VELOCITY_LIMIT_RAD_S,
                                 MOTOR_VELOCITY_LIMIT_RAD_S);
@@ -985,7 +1029,7 @@ static void Motorevo_ProcessFeedbackFrame(const FDCAN_RxHeaderTypeDef *header,
   motor->feedback_position_rad =
       Motorevo_UnmapU16(motor->feedback_position_raw,
                         motor->range->theta_min,
-                        motor->range->theta_max) / motor->gear_ratio * motor->direction;
+                        motor->range->theta_max) / motor->gear_ratio * motor->direction - motor->position_zero_rad;
   motor->feedback_velocity_rad_s =
       Motorevo_UnmapU12(motor->feedback_velocity_raw,
                         motor->range->velocity_min,
@@ -995,6 +1039,12 @@ static void Motorevo_ProcessFeedbackFrame(const FDCAN_RxHeaderTypeDef *header,
                         motor->range->torque_min,
                         motor->range->torque_max);
   motor->feedback_temperature_c = (int16_t)data[5] - 40;
+#if DOGH7_MOTOR1_CALIBRATION
+  if (motor_usb_motion_active && (motor->feedback_status & 1U) != 0U &&
+      (motor->feedback_status & MOTOR_FAULT_STATUS_MASK) == 0U)
+    motor1_torque_peak_nm = fmaxf(motor1_torque_peak_nm,fabsf(motor->feedback_torque_nm));
+#endif
+  motor->feedback_sequence++;
   motor->last_feedback_tick = HAL_GetTick();
   motor->feedback_seen = 1U;
 }
@@ -1143,24 +1193,9 @@ static void Motorevo_RunMotorControl(MotorState_t *motor,
   }
   else
   {
-    float position_error = motor->target_position_rad - motor->command_position_rad;
-    float max_position_step = velocity_limit_rad_s * position_dt;
-
-    if (position_error > max_position_step)
-    {
-      motor->command_position_rad += max_position_step;
-      velocity_ref_rad_s = velocity_limit_rad_s;
-    }
-    else if (position_error < -max_position_step)
-    {
-      motor->command_position_rad -= max_position_step;
-      velocity_ref_rad_s = -velocity_limit_rad_s;
-    }
-    else
-    {
-      motor->command_position_rad = motor->target_position_rad;
-      velocity_ref_rad_s = position_error / position_dt;
-    }
+    velocity_ref_rad_s = MotorVelocityReference_Step(&motor->command_position_rad,
+                                                     motor->target_position_rad,
+                                                     velocity_limit_rad_s, position_dt);
   }
 
   velocity_ref_rad_s = Motorevo_Clamp(velocity_ref_rad_s,
@@ -1235,6 +1270,13 @@ static void Motorevo_RunControlCycle(uint32_t now)
     elapsed_ms = MOTOR_CONTROL_DT_MAX_MS;
   }
 
+#if DOGH7_MOTOR1_CALIBRATION
+  if (motor_usb_motion_active)
+  {
+    uint32_t actual_gap = now-motor_last_position_update_tick;
+    if (actual_gap > motor1_control_max_gap_ms) motor1_control_max_gap_ms = actual_gap;
+  }
+#endif
   motor_last_position_update_tick = now;
 
   {
@@ -1250,6 +1292,13 @@ static void Motorevo_RunControlCycle(uint32_t now)
 
 #if !DOGH7_ECHO_DEMO
       if (motor_usb_control_started == 0U) continue;
+#endif
+#if DOGH7_MOTOR1_CALIBRATION
+      if (MotorHoming_Active(&motor1_home))
+      {
+        Motorevo_RunHoming(now, position_dt, &broadcast_data[slot_offset]);
+        continue;
+      }
 #endif
       Motorevo_RunMotorControl(motor,
                                now,
@@ -1383,12 +1432,29 @@ static int Motorevo_HasFreshFeedback(uint32_t now)
   for (uint8_t i = 0U; i < MOTOR_COUNT; i++)
     if (motor_states[i].feedback_seen == 0U ||
         (uint32_t)(now - motor_states[i].last_feedback_tick) > MOTOR_FEEDBACK_FRESH_MS ||
-        (motor_states[i].feedback_status & MOTOR_FAULT_STATUS_MASK) != 0U) return 0;
+        (motor_states[i].feedback_status & MOTOR_FAULT_STATUS_MASK) != 0U
+#if DOGH7_MOTOR1_CALIBRATION
+        || (motor_states[i].feedback_status & 1U) == 0U
+#endif
+       ) return 0;
   return 1;
 }
 
 static void Motorevo_HoldPosition(uint32_t now)
 {
+#if DOGH7_MOTOR1_CALIBRATION
+  if (MotorHoming_Active(&motor1_home) || motor1_home.state == HOME_DONE)
+  {
+    if (MotorHoming_Active(&motor1_home))
+      MotorHoming_Cancel(&motor1_home, HOME_CANCELLED);
+    /* A search can be below the old zero: never clamp it back into the stop. */
+    motor_usb_control_started = motor_usb_motion_active = 0U;
+    motor_states[0].velocity_command_rad_s = motor_states[0].command_velocity_rad_s = 0;
+    motor1_stationary = 0U;
+    return;
+  }
+#endif
+
   for (uint8_t i = 0U; i < MOTOR_COUNT; i++)
   {
     MotorState_t *motor = &motor_states[i];
@@ -1406,6 +1472,9 @@ static void Motorevo_HoldPosition(uint32_t now)
     Motorevo_ResetPositionReference(motor);
   }
   motor_usb_motion_active = 0U;
+#if DOGH7_MOTOR1_CALIBRATION
+  motor1_stationary = 0U;
+#endif
 }
 
 static void Motorevo_FormatFeedbackValue(char *text, size_t capacity,
@@ -1445,9 +1514,73 @@ static void Motorevo_FormatFaults(uint16_t status, char *text, size_t capacity)
   if (used == 0U) (void)snprintf(text, capacity, "NONE");
 }
 
+#if DOGH7_MOTOR1_CALIBRATION
+static void Motorevo_ReportHomingStatus(void)
+{
+  if (!UsbMotor_Connected()) return;
+  char home_status[256], detail[192] = "";
+  if (motor1_home.error == HOME_CONFIG)
+  {
+    const MotorHomingConfig *config = &motor1_home.config;
+    if (isfinite(config->contact_nm) && isfinite(config->speed_rad_s) &&
+        isfinite(config->travel_rad) && isfinite(config->abort_nm))
+    {
+      char threshold[24], speed[24], travel[24], abort[24];
+      Motorevo_FormatFeedbackValue(threshold,sizeof(threshold),config->contact_nm,3U);
+      Motorevo_FormatFeedbackValue(speed,sizeof(speed),config->speed_rad_s,3U);
+      Motorevo_FormatFeedbackValue(travel,sizeof(travel),config->travel_rad*MOTOR_RAD_TO_DEG,2U);
+      Motorevo_FormatFeedbackValue(abort,sizeof(abort),config->abort_nm,3U);
+      (void)snprintf(detail,sizeof(detail)," | T=%s V=%s D=%s M=%s | V_allowed=0.005..0.300 rad/s",
+                     threshold,speed,travel,abort);
+    }
+  }
+  else if (motor1_home.error == HOME_TIMEOUT)
+  {
+    const MotorState_t *motor = &motor_states[0];
+    char speed[24], torque[24];
+    Motorevo_FormatFeedbackValue(speed,sizeof(speed),motor->feedback_velocity_rad_s,3U);
+    Motorevo_FormatFeedbackValue(torque,sizeof(torque),motor->feedback_torque_nm,3U);
+    (void)snprintf(detail,sizeof(detail)," | phase=%s | speed=%s rad/s | torque_motor=%s Nm",
+                   MotorHoming_StateName(motor1_home.failed_state),speed,torque);
+  }
+  else if (motor1_home.error == HOME_OVER_TORQUE)
+  {
+    char torque[24];
+    Motorevo_FormatFeedbackValue(torque, sizeof(torque), motor1_home.abort_torque_nm, 3U);
+    (void)snprintf(detail, sizeof(detail), " | trip_torque_motor=%s Nm", torque);
+  }
+  else if (motor1_home.state == HOME_BACKOFF || motor1_home.state == HOME_DONE ||
+           (motor1_home.error == HOME_TRAVEL && motor1_home.failed_state == HOME_BACKOFF))
+  {
+    char contact[24], target[24], torque[24];
+    Motorevo_FormatFeedbackValue(contact,sizeof(contact),motor1_home.contact_rad*MOTOR_RAD_TO_DEG,2U);
+    Motorevo_FormatFeedbackValue(target,sizeof(target),motor1_home.backoff_target_rad*MOTOR_RAD_TO_DEG,2U);
+    Motorevo_FormatFeedbackValue(torque,sizeof(torque),motor1_home.contact_torque_nm,3U);
+    (void)snprintf(detail,sizeof(detail)," | contact=%s deg | target=%s deg | contact_torque_motor=%s Nm",
+                   contact,target,torque);
+  }
+  int home_length = snprintf(home_status, sizeof(home_status), "HOME A %s | reason=%s%s\r\n",
+                             MotorHoming_StateName(motor1_home.state),
+                             MotorHoming_ErrorName(motor1_home.error), detail);
+  if (home_length > 0 && (size_t)home_length < sizeof(home_status))
+    (void)UsbMotor_Send(home_status, (uint32_t)home_length);
+}
+#endif
+
 static void Motorevo_ReportFeedback(uint32_t now)
 {
   if (!UsbMotor_Connected()) return;
+#if DOGH7_MOTOR1_CALIBRATION
+  (void)UsbMotor_Send("MODE MOTOR1_CALIBRATION\r\n", 25U);
+  char gear[24], calibration[160];
+  Motorevo_FormatFeedbackValue(gear,sizeof(gear),motor_states[0].gear_ratio,3U);
+  int calibration_length=snprintf(calibration,sizeof(calibration),
+                                  "CAL A gear=%s | auto_zero=OFF | home_v_max=0.300 rad/s | logic=CONTACT_PLUS_5DEG | done=NEUTRAL\r\n",gear);
+  if (calibration_length>0 && (size_t)calibration_length<sizeof(calibration))
+    (void)UsbMotor_Send(calibration,(uint32_t)calibration_length);
+  Motorevo_ReportHomingStatus();
+
+#endif
   char message[384U * MOTOR_COUNT];
   size_t used = 0U;
   for (uint8_t i = 0U; i < MOTOR_COUNT; i++)
@@ -1486,24 +1619,245 @@ static void Motorevo_ReportFeedback(uint32_t now)
   (void)UsbMotor_Send(message, (uint32_t)used);
 }
 
+#if DOGH7_MOTOR1_CALIBRATION
+static void Motorevo_ReportTorque(uint32_t now)
+{
+  const MotorState_t *motor = &motor_states[0];
+  if (!motor_usb_motion_active || !Motorevo_HasFreshFeedback(now) ||
+      motor->feedback_sequence == motor1_torque_log_sequence) return;
+  char angle[24], speed[24], torque[24], peak[24], command_speed[24], reference[24], message[320];
+  Motorevo_FormatFeedbackValue(angle,sizeof(angle),motor->feedback_position_rad*MOTOR_RAD_TO_DEG,2U);
+  Motorevo_FormatFeedbackValue(speed,sizeof(speed),motor->feedback_velocity_rad_s,3U);
+  Motorevo_FormatFeedbackValue(torque,sizeof(torque),motor->feedback_torque_nm,3U);
+  Motorevo_FormatFeedbackValue(peak,sizeof(peak),motor1_torque_peak_nm,3U);
+  Motorevo_FormatFeedbackValue(command_speed,sizeof(command_speed),motor->command_velocity_rad_s,3U);
+  Motorevo_FormatFeedbackValue(reference,sizeof(reference),motor->command_position_rad*MOTOR_RAD_TO_DEG,2U);
+  int n=snprintf(message,sizeof(message),
+                 "[%lu ms] TORQUE A angle=%s deg | speed=%s rad/s | torque_motor=%s Nm | peak_abs=%s Nm"
+                 " | cmd_v=%s rad/s | ref=%s deg | gap_max=%lu ms | late=%lu | tx_busy=%lu\r\n",
+                 (unsigned long)now,angle,speed,torque,peak,command_speed,reference,
+                 (unsigned long)motor1_control_max_gap_ms,
+                 (unsigned long)motor_control_deadline_miss_count,
+                 (unsigned long)motor_control_tx_busy_count);
+  if (n>0 && (size_t)n<sizeof(message) && UsbMotor_Send(message,(uint32_t)n))
+    motor1_torque_log_sequence = motor->feedback_sequence;
+}
+#endif
+
+static void Motorevo_ReportCommandFeedback(uint32_t now)
+{
+#if DOGH7_MOTOR1_CALIBRATION && MOTOR1_CALIBRATION_DEBUG_ONLY
+  (void)now;
+  Motorevo_ReportHomingStatus();
+#else
+  Motorevo_ReportFeedback(now);
+#endif
+}
+
 static void Motorevo_UsbError(const char *message)
 {
   (void)UsbMotor_Send(message, (uint32_t)strlen(message));
 }
 
+#if DOGH7_MOTOR1_CALIBRATION
+static void Motorevo_ReportCalibrationCanStatus(void)
+{
+  FDCAN_ProtocolStatusTypeDef protocol;
+  FDCAN_ErrorCountersTypeDef errors;
+  char message[160];
+  int n;
+
+  if (motor_usb_ready == 0U && motor1_startup_failure_stage != NULL)
+  {
+    static const char *const status_names[] = {"OK", "ERROR", "BUSY", "TIMEOUT"};
+    protocol = motor1_startup_protocol;
+    errors = motor1_startup_errors;
+    n = snprintf(message, sizeof(message),
+                 "CAN A STARTUP stage=%s last_failure=%s result=%s",
+                 motor_startup_stage, motor1_startup_failure_stage,
+                 status_names[motor1_startup_failure_status]);
+  }
+  else
+  {
+    (void)HAL_FDCAN_GetProtocolStatus(&hfdcan1, &protocol);
+    (void)HAL_FDCAN_GetErrorCounters(&hfdcan1, &errors);
+    n = motor_usb_ready != 0U
+      ? snprintf(message, sizeof(message), "CAN A READY")
+      : snprintf(message, sizeof(message), "CAN A STARTUP stage=%s", motor_startup_stage);
+  }
+  if (n < 0 || (size_t)n >= sizeof(message)) return;
+  int tail = snprintf(message + n, sizeof(message) - (size_t)n,
+                      " | TEC=%lu REC=%lu BO=%lu LEC=%lu DLEC=%lu\r\n",
+                      (unsigned long)errors.TxErrorCnt, (unsigned long)errors.RxErrorCnt,
+                      (unsigned long)protocol.BusOff, (unsigned long)protocol.LastErrorCode,
+                      (unsigned long)protocol.DataLastErrorCode);
+  if (tail > 0 && (size_t)tail < sizeof(message) - (size_t)n)
+    (void)UsbMotor_Send(message, (uint32_t)(n + tail));
+}
+
+static MotorHomingSample Motorevo_HomingSample(uint32_t now)
+{
+  const MotorState_t *m = &motor_states[0];
+  return (MotorHomingSample){m->feedback_position_rad, m->feedback_velocity_rad_s,
+                            m->feedback_torque_nm, m->feedback_sequence,
+                            m->last_feedback_tick, (uint8_t)Motorevo_HasFreshFeedback(now)};
+}
+
+static void Motorevo_StopHomingOutput(void)
+{
+  motor_usb_control_started = motor_usb_motion_active = 0U;
+  motor_states[0].velocity_command_rad_s = motor_states[0].command_velocity_rad_s = 0;
+  motor1_stationary = 0U;
+}
+
+static int Motorevo_CommitSoftwareZero(float relative_zero)
+{
+  MotorState_t *motor = &motor_states[0];
+  float new_zero = motor->position_zero_rad + relative_zero;
+  float scale = motor->gear_ratio * motor->direction;
+  float lower_native = (new_zero + motor->position_min_deg * MOTOR_DEG_TO_RAD) * scale;
+  float upper_native = (new_zero + motor->position_max_deg * MOTOR_DEG_TO_RAD) * scale;
+  if (!isfinite(new_zero) || fminf(lower_native, upper_native) < motor->range->theta_min ||
+      fmaxf(lower_native, upper_native) > motor->range->theta_max) return 0;
+  motor->position_zero_rad = new_zero;
+  motor1_home = (MotorHoming){0}; /* Only an explicit OAZ changes coordinates. */
+  motor->feedback_position_rad -= relative_zero;
+  motor->command_position_rad = motor->target_position_rad = 0;
+  motor->target_position_deg = 0;
+  motor->velocity_mode = 0U;
+  motor->velocity_command_rad_s = 0;
+  Motorevo_ResetPositionReference(motor);
+  motor_usb_control_started = 1U;
+  motor_usb_motion_active = 0U;
+  return 1;
+}
+
+static void Motorevo_StartHoming(const MotorCommand *command, uint32_t now)
+{
+  MotorState_t *motor = &motor_states[0];
+  MotorHomingSample sample = Motorevo_HomingSample(now);
+  MotorHomingConfig config = {command->home_contact_nm, command->home_abort_nm,
+                              command->speeds_rad_s[0], command->home_travel_deg*MOTOR_DEG_TO_RAD};
+  float scale = motor->gear_ratio * motor->direction;
+  float lower = (sample.position_rad-config.travel_rad+motor->position_zero_rad)*scale;
+  float upper = (sample.position_rad+motor->position_zero_rad)*scale;
+  if (fminf(lower,upper) < motor->range->theta_min ||
+      fmaxf(lower,upper) > motor->range->theta_max)
+  { Motorevo_StopHomingOutput(); Motorevo_UsbError("ERR HOME RANGE\r\n"); return; }
+  if (!MotorHoming_Start(&motor1_home, &config, &sample, now))
+  {
+    Motorevo_StopHomingOutput();
+    char error[64];
+    int n=snprintf(error,sizeof(error),"ERR HOME %s\r\n",MotorHoming_ErrorName(motor1_home.error));
+    if (n>0 && (size_t)n<sizeof(error)) (void)UsbMotor_Send(error,(uint32_t)n);
+    Motorevo_ReportCommandFeedback(now);
+    return;
+  }
+  /* The backoff can pass the starting angle, within software/native limits. */
+  float native_upper = (scale > 0 ? motor->range->theta_max : motor->range->theta_min)/scale
+                       - motor->position_zero_rad;
+  float backoff_upper = fminf(motor->position_max_deg*MOTOR_DEG_TO_RAD,native_upper);
+  motor1_home.ceiling_rad = fminf(motor1_home.ceiling_rad,backoff_upper);
+  motor1_home.reference_ceiling_rad = fminf(motor1_home.reference_ceiling_rad,backoff_upper);
+  motor->command_position_rad = motor->target_position_rad = sample.position_rad;
+  motor->target_position_deg = sample.position_rad*MOTOR_RAD_TO_DEG;
+  motor->velocity_mode = 0U;
+  motor->velocity_command_rad_s = motor->command_velocity_rad_s = 0;
+  motor1_stationary = 0U;
+  motor1_torque_peak_nm = fabsf(sample.torque_nm);
+  motor1_control_max_gap_ms = 0U;
+  motor_usb_control_started = motor_usb_motion_active = 1U;
+  Motorevo_UsbError("OK HOME A START\r\n");
+  Motorevo_ReportCommandFeedback(now);
+}
+
+
+
+static void Motorevo_RunHoming(uint32_t now, float dt, uint8_t data[8])
+{
+  static const uint8_t neutral[8]={0x7f,0xff,0x7f,0xf0,0,0,7,0xff};
+  MotorState_t *motor = &motor_states[0];
+  MotorHomingSample sample = Motorevo_HomingSample(now);
+  MotorHomingState previous_state = motor1_home.state;
+  MotorHoming_Update(&motor1_home, &sample, now, dt);
+  if (motor1_home.state != previous_state) Motorevo_ReportHomingStatus();
+  if (motor1_home.state == HOME_DONE)
+  {
+    /* Completion withdraws motion/holding output and retains the result.
+     * Subsequent feedback loss cannot turn a completed search into FAILED. */
+    motor->command_position_rad = motor->target_position_rad = motor1_home.reference_rad;
+    motor->target_position_deg = motor1_home.reference_rad*MOTOR_RAD_TO_DEG;
+    motor->velocity_mode = 0U;
+    Motorevo_StopHomingOutput();
+    memcpy(data,neutral,8);
+    if (previous_state != HOME_DONE)
+      Motorevo_UsbError("OK HOME A DONE ZERO_UNCHANGED\r\n");
+    return;
+  }
+  if (motor1_home.state == HOME_FAILED)
+  {
+    char error[64];
+    int n=snprintf(error,sizeof(error),"ERR HOME %s\r\n",MotorHoming_ErrorName(motor1_home.error));
+    if (n>0 && (size_t)n<sizeof(error)) (void)UsbMotor_Send(error,(uint32_t)n);
+    Motorevo_StopHomingOutput();
+    memcpy(data,neutral,8);
+    return;
+  }
+  MotorState_t bounds = *motor;
+  bounds.position_min_deg = motor1_home.floor_rad*MOTOR_RAD_TO_DEG;
+  bounds.position_max_deg = (motor1_home.state == HOME_BACKOFF ? motor1_home.reference_ceiling_rad :
+                              motor1_home.start_rad)*MOTOR_RAD_TO_DEG;
+  motor->command_position_rad = motor->target_position_rad = motor1_home.reference_rad;
+  motor->target_position_deg = motor1_home.reference_rad*MOTOR_RAD_TO_DEG;
+  motor->command_velocity_rad_s = motor1_home.velocity_rad_s;
+  /* Use the original VA MIT gains for search and backoff. */
+  Motorevo_PackMit(motor1_home.reference_rad, motor1_home.velocity_rad_s,
+                   MOTOR_MIT_KP, MOTOR_MIT_KD, MOTOR_MIT_TORQUE, &bounds, data);
+}
+#endif
+
 static void Motorevo_ApplyUsbCommand(const MotorCommand *command, uint32_t now)
 {
-  if (command->kind == MOTOR_COMMAND_QUERY) { Motorevo_ReportFeedback(now); return; }
+  if (command->kind == MOTOR_COMMAND_QUERY)
+  {
+    Motorevo_ReportFeedback(now);
+#if DOGH7_MOTOR1_CALIBRATION
+    Motorevo_ReportCalibrationCanStatus();
+#endif
+    return;
+  }
   if (command->kind == MOTOR_COMMAND_STOP)
   {
     Motorevo_HoldPosition(now);
-    Motorevo_ReportFeedback(now);
+    Motorevo_ReportCommandFeedback(now);
     return;
   }
   if (motor_usb_ready == 0U)
   { Motorevo_UsbError("ERR NOT_READY\r\n"); return; }
+#if DOGH7_MOTOR1_CALIBRATION
+  if (MotorHoming_Active(&motor1_home))
+  { Motorevo_UsbError("ERR HOME BUSY\r\n"); return; }
+  if (command->kind == MOTOR_COMMAND_HOME)
+  { Motorevo_StartHoming(command,now); return; }
+  if (command->kind == MOTOR_COMMAND_SET_ZERO)
+  {
+    MotorState_t *motor = &motor_states[0];
+    if (!Motorevo_HasFreshFeedback(now) || (motor->feedback_status & 1U) == 0U)
+    { Motorevo_UsbError("ERR FEEDBACK\r\n"); return; }
+    /* Require no active trajectory and 250 ms of fresh stationary feedback. */
+    if (motor_usb_motion_active || !motor1_stationary ||
+        (uint32_t)(now - motor1_stationary_since) < 250U ||
+        fabsf(motor->feedback_velocity_rad_s) > 0.01f)
+    { Motorevo_UsbError("ERR ZERO_MOVING\r\n"); return; }
+    if (!Motorevo_CommitSoftwareZero(motor->feedback_position_rad))
+    { Motorevo_UsbError("ERR RANGE\r\n"); return; }
+    Motorevo_UsbError("OK ZERO A RAM_ONLY\r\n");
+    Motorevo_ReportCommandFeedback(now);
+    return;
+  }
+#endif
   const float *values = command->values;
-  /* Validate all six motors before updating any target. */
+  /* Validate every active motor before updating any target. */
   for (uint8_t i = 0U; i < MOTOR_COUNT; i++)
   {
     float min_value, max_value;
@@ -1526,6 +1880,10 @@ static void Motorevo_ApplyUsbCommand(const MotorCommand *command, uint32_t now)
   if (!Motorevo_HasFreshFeedback(now))
   { Motorevo_UsbError("ERR FEEDBACK\r\n"); return; }
 
+#if DOGH7_MOTOR1_CALIBRATION
+  /* A validated manual motion starts a new measurement, clearing the old result. */
+  motor1_home = (MotorHoming){0};
+#endif
   for (uint8_t i = 0U; i < MOTOR_COUNT; i++)
   {
     MotorState_t *motor = &motor_states[i];
@@ -1550,8 +1908,12 @@ static void Motorevo_ApplyUsbCommand(const MotorCommand *command, uint32_t now)
       motor->position_speed_rad_s = command->speeds_rad_s[i];
     }
   }
+#if DOGH7_MOTOR1_CALIBRATION
+  motor1_torque_peak_nm = fabsf(motor_states[0].feedback_torque_nm);
+  motor1_control_max_gap_ms = 0U;
+#endif
   motor_usb_control_started = motor_usb_motion_active = 1U;
-  Motorevo_ReportFeedback(now);
+  Motorevo_ReportCommandFeedback(now);
 }
 
 static void Motorevo_ServiceUsb(uint32_t now)
@@ -1570,6 +1932,15 @@ static void Motorevo_ServiceUsb(uint32_t now)
   {
     if (!connected || !Motorevo_HasFreshFeedback(now))
     {
+#if DOGH7_MOTOR1_CALIBRATION
+      if (MotorHoming_Active(&motor1_home))
+      {
+        MotorHoming_Cancel(&motor1_home,HOME_FEEDBACK);
+        Motorevo_StopHomingOutput();
+        if (connected) Motorevo_ReportHomingStatus();
+      }
+      else
+#endif
       Motorevo_HoldPosition(now);
       if (connected) Motorevo_UsbError("ERR FEEDBACK\r\n");
     }
@@ -1577,7 +1948,12 @@ static void Motorevo_ServiceUsb(uint32_t now)
   if (!connected) return;
   if ((int32_t)(now - motor_usb_next_feedback_tick) >= 0)
   {
+#if DOGH7_MOTOR1_CALIBRATION
+    Motorevo_ReportTorque(now);
+#else
     Motorevo_ReportFeedback(now);
+#endif
+    /* Calibration motion prints torque only; QZ requests the full report. */
     motor_usb_next_feedback_tick = now + MOTOR_USB_FEEDBACK_PERIOD_MS;
   }
   if ((motor_usb_parser.length != 0U || motor_usb_parser.discard != 0U) &&
@@ -1586,6 +1962,15 @@ static void Motorevo_ServiceUsb(uint32_t now)
     MotorCommand_Reset(&motor_usb_parser);
     Motorevo_UsbError("ERR FRAME_TIMEOUT\r\n");
   }
+#if DOGH7_MOTOR1_CALIBRATION
+  if (!motor_usb_motion_active && Motorevo_HasFreshFeedback(now) &&
+      (motor_states[0].feedback_status & 1U) != 0U &&
+      fabsf(motor_states[0].feedback_velocity_rad_s) <= 0.01f)
+  {
+    if (!motor1_stationary) { motor1_stationary = 1U; motor1_stationary_since = now; }
+  }
+  else motor1_stationary = 0U;
+#endif
   uint8_t data[256];
   uint32_t session;
   uint32_t length = UsbMotor_Read(data, sizeof(data), &session);

@@ -28,12 +28,20 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
 project(${CMAKE_PROJECT_NAME} LANGUAGES C ASM)
 message("Build type: " ${CMAKE_BUILD_TYPE})
 option(DOGH7_ECHO_DEMO "Build USB CDC echo without starting motor control" OFF)
+option(DOGH7_MOTOR1_CALIBRATION "Control motor 1 only for torque-triggered automatic homing" OFF)
+if(DOGH7_ECHO_DEMO AND DOGH7_MOTOR1_CALIBRATION)
+    message(FATAL_ERROR "Echo and motor-1 calibration are separate firmware modes")
+endif()
 
 # Enable CMake support for ASM and C languages
 enable_language(C ASM)
 
 # Create an executable object type
 add_executable(${CMAKE_PROJECT_NAME})
+if(DOGH7_MOTOR1_CALIBRATION)
+    target_sources(${CMAKE_PROJECT_NAME} PRIVATE Core/Src/motor_homing.c)
+endif()
+
 
 # Add STM32CubeMX generated sources
 add_subdirectory(cmake/stm32cubemx)
@@ -64,6 +72,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
 # Add project symbols (macros)
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
     DOGH7_ECHO_DEMO=$<BOOL:${DOGH7_ECHO_DEMO}>
+    DOGH7_MOTOR1_CALIBRATION=$<BOOL:${DOGH7_MOTOR1_CALIBRATION}>
 )
 
 # Remove wrong libob.a library dependency when using cpp files

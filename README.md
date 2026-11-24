@@ -206,6 +206,20 @@ CAN ID 应分别配置为 1～6；固件不会自动修改电机保存的 ID、�
 未收到回包显示 `NO_DATA`，超过 50 ms 未更新显示 `STALE`。
 详细协议、反馈字段和异常含义见 [USB 六电机控制](docs/USB_MOTOR_CONTROL.md)。
 
+1 号单电机标定使用独立固件：
+`bash /home/acheng/STM32Code/DogH7/scripts/flash.sh Motor1Calibration`。
+该版本只初始化和控制 1 号，不等待其余五台反馈。
+当前拆除外接减速机构的台架采用标定倍率 1；QZ 可查询 `CAL A gear=+1.000`。
+六电机 Debug / Release 继续采用原倍率。
+在空行程发送 `VA-0.3Z` 测正常扭矩，根据 `peak_abs` 手动选 T。自动找零指令为 `HAT<接触扭矩>V<速度>D<最大行程>M<中止扭矩>Z`。
+向负方向搜索时，扭矩绝对值首次大于 T 就记录实际触零角度，立即正向回退到“触零角度 + 5°”。实际到位后切换到中性输出，保留 `DONE` 结果。软件零点通过独立指令 `OAZ` 设置。
+运动时约每 20 ms 打印角度、速度、扭矩和本次峰值；空闲时不周期打印。
+T/M 使用电机侧 Nm，需按正常负载及机构允许接触扭矩选择；达到 M 时优先中止输出。
+回退行程受“起点 + 5°”、90°及 CAN 位置映射上界约束，完整 5°放不下时报行程错误。
+回退限时为 5° / V + 2 秒。异常时中性输出并报错。电脑工具默认等待自动流程完成、最多 150 秒。
+普通单电机位置/速度、SZ 停止和 QZ 查询仍可用。六电机控制继续使用 Debug / Release。
+烧录、自动找零参数和状态见 [1 号电机扭矩测试与自动回退](docs/MOTOR1_HOMING.md)。
+
 ```bash
 ./scripts/flash.sh Debug
 python3 -B tools/usb_motor.py --device /dev/ttyACM0

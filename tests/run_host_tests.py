@@ -36,7 +36,16 @@ names = [
 
 with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
     directory = Path(directory)
-    generated = section("PD") + section("PV") + "\n".join(map(function, names))
+    homing_binary = directory / "test_motor_homing"
+    subprocess.run([
+        "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+        "-fno-omit-frame-pointer", "-I", str(ROOT / "Core/Inc"),
+        str(ROOT / "tests/test_motor_homing.c"), str(ROOT / "Core/Src/motor_homing.c"),
+        "-lm", "-o", str(homing_binary),
+    ], check=True)
+    subprocess.run([str(homing_binary)], check=True)
+    generated = ('#include "motor_velocity_reference.h"\n' + section("PD") + section("PV")
+                 + "\n".join(map(function, names)))
     (directory / "motor_control_under_test.inc").write_text(generated)
     (directory / "motor_can_under_test.inc").write_text("\n".join(map(function, [
         "Motorevo_TryStartup", "Motorevo_RunControlCycle", "Motorevo_ServiceFaultRecovery",
@@ -87,8 +96,16 @@ with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
         "Motorevo_FormatFeedbackValue", "Motorevo_FormatFaults", "Motorevo_ReportFeedback",
         "Motorevo_UsbError", "Motorevo_ApplyUsbCommand", "Motorevo_ServiceUsb",
     ]
-    (directory / "usb_motor_under_test.inc").write_text(
-        generated + "\n" + "\n".join(map(function, usb_functions)))
+    homing_functions = ["Motorevo_ReportCalibrationCanStatus", "Motorevo_HomingSample", "Motorevo_StopHomingOutput",
+                        "Motorevo_CommitSoftwareZero", "Motorevo_StartHoming",
+                        "Motorevo_RunHoming", "Motorevo_ReportTorque"]
+    usb_functions_text = "\n".join(map(function, usb_functions[:4]))
+    usb_functions_text += "\n#if DOGH7_MOTOR1_CALIBRATION\n" + function("Motorevo_ReportHomingStatus") + "\n#endif\n"
+    usb_functions_text += "\n" + "\n".join(map(function, usb_functions[4:6]))
+    usb_functions_text += "\n" + function("Motorevo_ReportCommandFeedback")
+    usb_functions_text += "\n#if DOGH7_MOTOR1_CALIBRATION\n" + "\n".join(map(function, homing_functions)) + "\n#endif\n"
+    usb_functions_text += "\n".join(map(function, usb_functions[6:]))
+    (directory / "usb_motor_under_test.inc").write_text(generated + "\n" + usb_functions_text)
     motor_binary = directory / "test_usb_motor"
     subprocess.run([
         "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
@@ -102,4 +119,23 @@ with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
     ], check=True)
     subprocess.run([str(motor_binary)], check=True)
 
+    # Verify actual frame scaling with and without the external 3:1 reducer.
+    for gear in ("1.0f", "3.0f"):
+        calibration_binary = directory / f"test_motor1_calibration_{gear}"
+        subprocess.run([
+            "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+            "-Wno-unused-variable", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+            "-DDOGH7_ECHO_DEMO=0", "-DDOGH7_MOTOR1_CALIBRATION=1",
+            f"-DMOTOR1_CALIBRATION_GEAR_RATIO={gear}",
+            "-I", str(ROOT / "tests/usb_mocks"), "-I", str(ROOT / "tests/mocks"),
+            "-I", str(ROOT / "Core/Inc"), "-I", str(ROOT / "USB_DEVICE/App"), "-I", str(directory),
+            str(ROOT / "tests/test_motor1_calibration.c"), str(ROOT / "Core/Src/usb_motor.c"),
+            str(ROOT / "Core/Src/motor_homing.c"),
+            str(ROOT / "Core/Src/motor_command.c"), str(ROOT / "USB_DEVICE/App/usbd_cdc_if.c"),
+            "-lm", "-o", str(calibration_binary),
+        ], check=True)
+        subprocess.run([str(calibration_binary)], check=True)
+
 subprocess.run([sys.executable, "-B", str(ROOT / "tests/test_usb_motor_tool.py")], check=True)
+subprocess.run([sys.executable, "-B", str(ROOT / "tests/test_motor1_torque_tool.py")], check=True)
+subprocess.run([sys.executable, "-B", str(ROOT / "tests/test_motor1_control_tool.py")], check=True)

@@ -17,17 +17,31 @@ POSITION_LIMITS = ((0, 90), (0, 90), (-35, 35)) * 2
 SPEED_LIMITS = (1, 3, 3) * 2
 
 
-def validate(command):
+def validate(command, single_axis=False):
     if command in ("SZ", "QZ"):
         return command
+    if single_axis and command == "OAZ":
+        return command
+    axes = "A" if single_axis else AXES
     decimal = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)"
+    if single_axis and command.startswith("H"):
+        home = re.fullmatch(rf"HAT({decimal})V({decimal})D({decimal})M({decimal})Z", command)
+        if home is None or len(command) > 256:
+            raise ValueError("自动找零格式：HAT<接触扭矩>V<速度>D<最大行程度数>M<中止扭矩>Z")
+        threshold, speed, travel, abort = map(float, home.groups())
+        if not (all(map(math.isfinite, (threshold, speed, travel, abort))) and
+                .05 <= threshold < abort <= 50 and .005 <= speed <= .3 and 1 <= travel <= 90):
+            raise ValueError("找零参数：0.05≤T<M≤50 Nm，0.005≤V≤0.3 rad/s，1≤D≤90 度")
+        return command
     position = re.fullmatch(
-        "".join(rf"{axis}L({decimal})V({decimal})" for axis in AXES) + "Z", command,
+        "".join(rf"{axis}L({decimal})V({decimal})" for axis in axes) + "Z", command,
     )
     velocity = re.fullmatch(
-        "V" + "".join(rf"{axis}({decimal})" for axis in AXES) + "Z", command,
+        "V" + "".join(rf"{axis}({decimal})" for axis in axes) + "Z", command,
     )
     if len(command) > 256 or (position is None and velocity is None):
+        if single_axis:
+            raise ValueError("1 号标定命令：AL30V0.03Z、VA-0.03Z、SZ、QZ 或 OAZ")
         raise ValueError("命令格式：AL30V0.3BL30V0.3CL30V0.3DL30V0.3EL30V0.3FL30V0.3Z、VA0B0C0D0E0F0Z、SZ 或 QZ")
     numbers = list(map(float, (position or velocity).groups()))
     if not all(map(math.isfinite, numbers)):
@@ -35,11 +49,14 @@ def validate(command):
     if position:
         if not all(lower <= angle <= upper for angle, (lower, upper) in
                    zip(numbers[::2], POSITION_LIMITS)):
-            raise ValueError("A/B/D/E 角度范围为 0～90 度，C/F 为 -35～35 度")
+            raise ValueError("1 号角度范围为 0～90 度" if single_axis else
+                             "A/B/D/E 角度范围为 0～90 度，C/F 为 -35～35 度")
         if not all(0 < speed <= limit for speed, limit in zip(numbers[1::2], SPEED_LIMITS)):
-            raise ValueError("位置速度须为正数：A/D ≤1 rad/s，B/C/E/F ≤3 rad/s")
+            raise ValueError("1 号位置速度须为正数且 ≤1 rad/s" if single_axis else
+                             "位置速度须为正数：A/D ≤1 rad/s，B/C/E/F ≤3 rad/s")
     elif not all(-limit <= speed <= limit for speed, limit in zip(numbers, SPEED_LIMITS)):
-        raise ValueError("输出轴速度范围：A/D ±1 rad/s，B/C/E/F ±3 rad/s")
+        raise ValueError("1 号输出轴速度范围：±1 rad/s" if single_axis else
+                         "输出轴速度范围：A/D ±1 rad/s，B/C/E/F ±3 rad/s")
     return command
 
 
@@ -57,17 +74,45 @@ def write_all(fd, data):
             data = data[count:]
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def require_motor1_profile(link):
+    """Verify the firmware before sending any calibration control command."""
+    write_all(link.fd, b"QZ")
+    deadline = time.monotonic() + 2
+    received = bytearray()
+    while time.monotonic() < deadline:
+        if not select.select([link.fd], [], [], .05)[0]:
+            continue
+        try:
+            data = os.read(link.fd, 4096)
+        except BlockingIOError:
+            continue
+        if not data:
+            raise OSError("USB 连接已断开")
+        received.extend(data)
+        while b"\n" in received:
+            line, _, received = received.partition(b"\n")
+            if line == b"MODE MOTOR1_CALIBRATION\r":
+                return
+        if len(received) > 4096:
+            break
+    raise ValueError("未确认 Motor1Calibration 固件，已拒绝发送控制指令；请先烧录对应版本")
+
+
+def main(single_axis=False):
+    parser = argparse.ArgumentParser(description=(
+        "仅控制 1 号电机并显示反馈，需要 Motor1Calibration 固件。" if single_axis else __doc__))
     parser.add_argument("--device", help="例如 /dev/ttyACM0；默认寻找唯一 CDC 端口")
     parser.add_argument("--command", default="QZ", help="默认 QZ 只查询电机反馈")
-    parser.add_argument("--seconds", type=float, default=2.0, help="接收持续秒数，默认 2")
+    parser.add_argument("--seconds", type=float, help="接收秒数：普通命令默认 2，自动找零默认等到完成、最多 150")
     parser.add_argument("--rate", type=float, help="可选速度命令重发频率 Hz；默认只发送一次")
     args = parser.parse_args()
     try:
-        validate(args.command)
+        validate(args.command, single_axis=single_axis)
     except ValueError as error:
         parser.error(str(error))
+    homing = single_axis and args.command.startswith("H")
+    if args.seconds is None:
+        args.seconds = 150 if homing else 2
     if not math.isfinite(args.seconds) or args.seconds <= 0:
         parser.error("seconds 必须为有限正数")
     if args.rate is not None and (not math.isfinite(args.rate) or not 0 < args.rate <= 200):
@@ -79,10 +124,14 @@ def main():
         args.device = devices[0]
 
     link = UsbCdcPort(args.device)
-    velocity = args.command.startswith("V")
+    velocity = False
+    homing_started = homing_acknowledged = homing_done = False
     received = bytearray()
     received_any = False
     try:
+        if single_axis:
+            require_motor1_profile(link)
+        velocity = args.command.startswith("V")
         print(f"USB: {args.device}；发送 {args.command}", flush=True)
         start = time.monotonic()
         deadline, next_send = start + args.seconds, start
@@ -91,6 +140,8 @@ def main():
             now = time.monotonic()
             if (not sent or (velocity and args.rate is not None)) and now >= next_send:
                 write_all(link.fd, args.command.encode("ascii"))
+                if homing:
+                    homing_started = True
                 if args.rate is not None:
                     next_send = time.monotonic() + 1.0 / args.rate
                 sent = True
@@ -109,15 +160,27 @@ def main():
                     print(text, flush=True)
                     if text.startswith("ERR "):
                         raise ValueError(f"板端报告：{text}")
+                    if homing:
+                        if text == "OK HOME A START":
+                            homing_acknowledged = True
+                        if homing_acknowledged and text.startswith("HOME A FAILED"):
+                            raise ValueError(f"自动找零失败：{text}")
+                        if homing_acknowledged and (text.startswith("OK HOME A DONE ") or
+                                                     text.startswith("HOME A DONE |")):
+                            homing_done = True
+                            return
                 if len(received) > 4096:
                     raise ValueError("未收到合法的换行反馈；请确认烧录的是 USB 电机固件")
         if not received_any:
             raise TimeoutError("未收到板子反馈，请检查是否烧录 Debug / Release 电机固件")
+        if homing and not homing_done:
+            raise TimeoutError("自动找零未完成，取消本次找零")
     finally:
-        if velocity:
+        if velocity or (homing_started and not homing_done):
             try:
                 write_all(link.fd, b"SZ")
-                print("已发送 SZ，结束速度运动并保持当前位置", flush=True)
+                print("已发送 SZ，取消自动找零" if homing else
+                      "已发送 SZ，结束速度运动并保持当前位置", flush=True)
             except (OSError, TimeoutError) as error:
                 print(f"停止指令发送失败：{error}；请确认电机状态，速度指令会保持到限位或停止", file=sys.stderr)
         link.close()

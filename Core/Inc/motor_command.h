@@ -4,19 +4,28 @@
 #include <stdint.h>
 
 typedef enum { MOTOR_COMMAND_POSITION, MOTOR_COMMAND_VELOCITY,
-               MOTOR_COMMAND_STOP, MOTOR_COMMAND_QUERY } MotorCommandKind;
+               MOTOR_COMMAND_STOP, MOTOR_COMMAND_QUERY,
+               MOTOR_COMMAND_SET_ZERO, MOTOR_COMMAND_HOME } MotorCommandKind;
+#ifndef DOGH7_MOTOR1_CALIBRATION
+#define DOGH7_MOTOR1_CALIBRATION 0
+#endif
+#if DOGH7_MOTOR1_CALIBRATION
+#define MOTOR_COMMAND_AXIS_COUNT (1U)
+#else
 #define MOTOR_COMMAND_AXIS_COUNT (6U)
+#endif
 typedef struct {
   MotorCommandKind kind;
   float values[MOTOR_COMMAND_AXIS_COUNT];
   float speeds_rad_s[MOTOR_COMMAND_AXIS_COUNT];
+  float home_contact_nm, home_abort_nm, home_travel_deg;
 } MotorCommand;
 #define MOTOR_COMMAND_FRAME_CAPACITY (256U) /* Up to 255 bytes before Z. */
 typedef struct { char data[MOTOR_COMMAND_FRAME_CAPACITY]; uint16_t length; uint8_t discard; } MotorCommandParser;
 typedef enum { MOTOR_PARSE_NONE, MOTOR_PARSE_READY, MOTOR_PARSE_ERROR } MotorParseResult;
 
 void MotorCommand_Reset(MotorCommandParser *parser);
-/* Six ordered axes A..F; Z ends every frame. Position: AL..V..BL..V.....FL..V..Z. */
+/* Z ends every frame. Calibration builds accept axis A only, plus OAZ to set zero. */
 MotorParseResult MotorCommand_Feed(MotorCommandParser *parser, uint8_t byte,
                                   MotorCommand *command);
 

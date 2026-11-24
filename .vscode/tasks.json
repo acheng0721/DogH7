@@ -59,6 +59,35 @@
             "args": ["-f", "${workspaceFolder}/openocd-under-reset.cfg", "-c", "init; reset halt; targets; reset run; shutdown"],
             "options": {"cwd": "${workspaceFolder}"},
             "problemMatcher": []
+        },
+        {
+            "label": "Build Motor 1 Calibration",
+            "type": "process",
+            "command": "${workspaceFolder}/scripts/build.sh",
+            "args": [
+                "Motor1Calibration"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "group": "build",
+            "problemMatcher": [
+                "$gcc"
+            ]
+        },
+        {
+            "label": "Flash Motor 1 Calibration",
+            "type": "process",
+            "command": "${workspaceFolder}/scripts/flash.sh",
+            "args": [
+                "Motor1Calibration"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": [
+                "$gcc"
+            ]
         }
     ]
 }

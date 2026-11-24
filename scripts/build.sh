@@ -4,8 +4,8 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 build_type="${1:-Debug}"
 case "$build_type" in
-    Debug|Release|Echo) ;;
-    *) echo "Usage: $0 [Debug|Release|Echo]" >&2; exit 2 ;;
+    Debug|Release|Echo|Motor1Calibration) ;;
+    *) echo "Usage: $0 [Debug|Release|Echo|Motor1Calibration]" >&2; exit 2 ;;
 esac
 echo "Firmware preset: $build_type"
 

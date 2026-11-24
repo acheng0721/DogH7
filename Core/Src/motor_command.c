@@ -39,6 +39,20 @@ static int decimal(const char **cursor, float *output)
 static int parse(const char *data, MotorCommand *command)
 {
   MotorCommand result = {0};
+#if DOGH7_MOTOR1_CALIBRATION
+  if (data[0] == 'H')
+  {
+    const char *p = data+1;
+    result.kind = MOTOR_COMMAND_HOME;
+    if (*p++ != 'A' || *p++ != 'T' || !decimal(&p,&result.home_contact_nm) ||
+        *p++ != 'V' || !decimal(&p,&result.speeds_rad_s[0]) ||
+        *p++ != 'D' || !decimal(&p,&result.home_travel_deg) ||
+        *p++ != 'M' || !decimal(&p,&result.home_abort_nm) || *p != '\0') return 0;
+  }
+  else if (data[0] == 'O' && data[1] == 'A' && data[2] == '\0')
+    result.kind = MOTOR_COMMAND_SET_ZERO;
+  else
+#endif
   if ((data[0] == 'S' || data[0] == 'Q') && data[1] == '\0')
   {
     result.kind = data[0] == 'S' ? MOTOR_COMMAND_STOP : MOTOR_COMMAND_QUERY;

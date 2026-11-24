@@ -10,4 +10,10 @@ typedef struct { uint32_t IdType, RxFrameType, DataLength, Identifier; } FDCAN_R
 uint32_t HAL_GetTick(void);
 void HAL_Delay(uint32_t milliseconds);
 uint32_t HAL_FDCAN_GetError(void *handle);
+#if DOGH7_MOTOR1_CALIBRATION
+typedef struct { uint32_t BusOff, LastErrorCode, DataLastErrorCode; } FDCAN_ProtocolStatusTypeDef;
+typedef struct { uint32_t TxErrorCnt, RxErrorCnt; } FDCAN_ErrorCountersTypeDef;
+HAL_StatusTypeDef HAL_FDCAN_GetProtocolStatus(const void *handle, FDCAN_ProtocolStatusTypeDef *status);
+HAL_StatusTypeDef HAL_FDCAN_GetErrorCounters(const void *handle, FDCAN_ErrorCountersTypeDef *counters);
+#endif
 #endif

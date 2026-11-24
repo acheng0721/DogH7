@@ -10,15 +10,15 @@
             "environment": {
                 "PATH": "$penv{HOME}/.local/share/dogh7-tools/bin:$penv{PATH}"
             },
-            "cacheVariables": {
-            }
+            "cacheVariables": {}
         },
         {
             "name": "Debug",
             "inherits": "default",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Debug",
-                "DOGH7_ECHO_DEMO": "OFF"
+                "DOGH7_ECHO_DEMO": "OFF",
+                "DOGH7_MOTOR1_CALIBRATION": "OFF"
             }
         },
         {
@@ -26,7 +26,8 @@
             "inherits": "default",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release",
-                "DOGH7_ECHO_DEMO": "OFF"
+                "DOGH7_ECHO_DEMO": "OFF",
+                "DOGH7_MOTOR1_CALIBRATION": "OFF"
             }
         },
         {
@@ -34,7 +35,17 @@
             "inherits": "default",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Debug",
-                "DOGH7_ECHO_DEMO": "ON"
+                "DOGH7_ECHO_DEMO": "ON",
+                "DOGH7_MOTOR1_CALIBRATION": "OFF"
+            }
+        },
+        {
+            "name": "Motor1Calibration",
+            "inherits": "default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "DOGH7_ECHO_DEMO": "OFF",
+                "DOGH7_MOTOR1_CALIBRATION": "ON"
             }
         }
     ],
@@ -54,12 +65,20 @@
         {
             "name": "Flash",
             "configurePreset": "Debug",
-            "targets": ["flash"]
+            "targets": [
+                "flash"
+            ]
         },
         {
             "name": "CheckConnection",
             "configurePreset": "Debug",
-            "targets": ["check-connection"]
+            "targets": [
+                "check-connection"
+            ]
+        },
+        {
+            "name": "Motor1Calibration",
+            "configurePreset": "Motor1Calibration"
         }
     ]
 }
