@@ -144,7 +144,7 @@ static void feedback(unsigned index, float degrees, float velocity)
  * The ideal plant follows the previous reference and supplies fresh feedback. */
 static void test_axis_limit_control(void)
 {
-  const float lower[] = {0,0,-35,0,0,-35}, upper[] = {90,90,35,90,90,35};
+  const float lower[] = {0,0,-35,0,0,-35}, upper[] = {85,90,35,90,90,35};
   for (unsigned i=0; i<MOTOR_COUNT; i++)
   {
     assert(motor_states[i].position_min_deg == lower[i]);
@@ -189,7 +189,7 @@ static void test_axis_limit_control(void)
         }
       }
   }
-  puts("PASS: A/B/D/E 0..90, C/F -35..35, full-span position/velocity, endpoint holds and reverse.");
+  puts("PASS: A 0..85, B/D/E 0..90, C/F -35..35, full-span position/velocity and endpoint holds.");
 }
 
 int main(void)
@@ -230,7 +230,8 @@ int main(void)
       MotorState_t *base=&motor_states[i-3];
       assert(m->gear_ratio==base->gear_ratio);
       assert(m->direction==(i==3 || i==4 ? -base->direction : base->direction));
-      assert(m->position_min_deg==base->position_min_deg && m->position_max_deg==base->position_max_deg);
+      assert(m->position_min_deg==base->position_min_deg);
+      if (i!=3) assert(m->position_max_deg==base->position_max_deg);
       assert(!memcmp(m->range,base->range,sizeof(*m->range)));
     }
   }

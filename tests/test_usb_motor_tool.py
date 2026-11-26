@@ -25,13 +25,13 @@ def position(angles, speeds=(.3,) * 6):
 class UsbMotorToolTest(unittest.TestCase):
     def test_validation(self):
         for command in (POSITION, position([0] * 6),
-                        position([90, 90, -35, 90, 90, 35], [1, 3, 3, 1, 3, 3]),
+                        position([85, 90, -35, 90, 90, 35], [1, 3, 3, 1, 3, 3]),
                         position([0, 0, 35, 0, 0, -35]),
                         "VA-1B3C3D1E-3F-3Z", "VA+.3B-.3C-.3D+.3E-.3F-.3Z",
                         "VA0B0C0D0E0F0Z", "SZ", "QZ"):
             self.assertEqual(validate(command), command)
         for axis in range(6):
-            low, high = (-35, 35) if axis % 3 == 2 else (0, 90)
+            low, high = ((0, 85), (0, 90), (-35, 35), (0, 90), (0, 90), (-35, 35))[axis]
             for invalid_angle in (low - .1, high + .1):
                 angles = [0] * 6
                 angles[axis] = invalid_angle
@@ -97,6 +97,8 @@ class UsbMotorToolTest(unittest.TestCase):
                     if b"Z" in data:
                         for motor_id, label in enumerate("ABCDEF", start=1):
                             os.write(master, f"[1000 ms] {label}(id={motor_id}) angle=+5.00 deg | speed=+0.000 rad/s | torque_motor=+0.000 Nm | temp=25 C | enabled=ON | status=0x0001 | faults=NONE | age=0 ms\r\n".encode())
+                    if bytes(captured) == b"ZEROF\n":
+                        os.write(master, b"OK ZERO F FLASH\r\n")
                 if process.poll() is not None:
                     # Collect the final SZ, written by the tool's finally block.
                     while select.select([master], [], [], .02)[0]:
@@ -118,9 +120,14 @@ class UsbMotorToolTest(unittest.TestCase):
         self.assertEqual(self.run_tool("QZ"), b"QZ")
         self.assertEqual(self.run_tool("SZ"), b"SZ")
         self.assertEqual(self.run_tool(POSITION), POSITION.encode())
-        command = position([90, 90, -35, 90, 90, -35], [.333333] * 6)
+        command = position([85, 90, -35, 90, 90, -35], [.333333] * 6)
         self.assertGreater(len(command), 64)
         self.assertEqual(self.run_tool(command), command.encode())
+
+    def test_drive_zero_sent_once(self):
+        for axis in "ABCDEF":
+            self.assertEqual(validate("ZERO" + axis), "ZERO" + axis)
+        self.assertEqual(self.run_tool("ZEROF"), b"ZEROF\n")
 
     def test_velocity_sent_once_and_finishes_with_stop(self):
         self.assertEqual(self.run_tool(VELOCITY), (VELOCITY+"SZ").encode())

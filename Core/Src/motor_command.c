@@ -1,5 +1,6 @@
 #include "motor_command.h"
 #include <stddef.h>
+#include <string.h>
 
 void MotorCommand_Reset(MotorCommandParser *parser)
 {
@@ -39,6 +40,12 @@ static int decimal(const char **cursor, float *output)
 static int parse(const char *data, MotorCommand *command)
 {
   MotorCommand result = {0};
+  if (strncmp(data, "ZERO", 4) == 0 && data[4] >= 'A' && data[4] <= 'F' && data[5] == '\0')
+  {
+    result.kind = MOTOR_COMMAND_SET_DRIVE_ZERO;
+    result.axis = (uint8_t)(data[4] - 'A');
+  }
+  else
 #if DOGH7_MOTOR1_CALIBRATION
   if (data[0] == 'H')
   {
@@ -84,11 +91,22 @@ static int parse(const char *data, MotorCommand *command)
 MotorParseResult MotorCommand_Feed(MotorCommandParser *parser, uint8_t byte,
                                   MotorCommand *command)
 {
+  /* A lone Z remains ignorable unless the next byte starts ZERO. */
+  if (parser->length == 1U && parser->discard == 0U && parser->data[0] == 'Z' &&
+      byte != 'E' && byte != 'Z')
+    MotorCommand_Reset(parser);
+  if (byte == 'Z' && parser->length == 0U && parser->discard == 0U)
+  {
+    parser->data[parser->length++] = 'Z';
+    return MOTOR_PARSE_NONE;
+  }
   if (byte == 'Z' || byte == '\r' || byte == '\n')
   {
     if (parser->length == 0U && parser->discard == 0U) return MOTOR_PARSE_NONE;
+    int zero_prefix = parser->length != 0U && parser->data[0] == 'Z';
+    if (zero_prefix && parser->length == 1U && parser->discard == 0U) return MOTOR_PARSE_NONE;
     parser->data[parser->length] = '\0';
-    int valid = byte == 'Z' && parser->discard == 0U && parse(parser->data, command);
+    int valid = (byte == 'Z' || zero_prefix) && parser->discard == 0U && parse(parser->data, command);
     MotorCommand_Reset(parser);
     return valid ? MOTOR_PARSE_READY : MOTOR_PARSE_ERROR;
   }

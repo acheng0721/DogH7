@@ -31,7 +31,7 @@ names = [
     "Motorevo_FindMotorIndex", "Motorevo_Clamp", "Motorevo_MapU16",
     "Motorevo_UnmapU16", "Motorevo_UnmapU12", "Motorevo_MapU12", "Motorevo_PackMit",
     "Motorevo_ProcessFeedbackFrame", "Motorevo_ResetPositionReference",
-    "Motorevo_StepPositionReference", "Motorevo_RunMotorControl",
+    "Motorevo_StepPositionReference", "Motorevo_RunMotorControl", "Motorevo_PositionOutsideLimits",
 ]
 
 with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
@@ -94,17 +94,19 @@ with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
     usb_functions = [
         "Motorevo_HasFreshFeedback", "Motorevo_HoldPosition",
         "Motorevo_FormatFeedbackValue", "Motorevo_FormatFaults", "Motorevo_ReportFeedback",
-        "Motorevo_UsbError", "Motorevo_ApplyUsbCommand", "Motorevo_ServiceUsb",
+        "Motorevo_UsbError", "Motorevo_CheckMotionPositionLimits",
+        "Motorevo_StartDriveZero", "Motorevo_ServiceDriveZero",
+        "Motorevo_ApplyUsbCommand", "Motorevo_ServiceUsb",
     ]
     homing_functions = ["Motorevo_ReportCalibrationCanStatus", "Motorevo_HomingSample", "Motorevo_StopHomingOutput",
                         "Motorevo_CommitSoftwareZero", "Motorevo_StartHoming",
                         "Motorevo_RunHoming", "Motorevo_ReportTorque"]
     usb_functions_text = "\n".join(map(function, usb_functions[:4]))
     usb_functions_text += "\n#if DOGH7_MOTOR1_CALIBRATION\n" + function("Motorevo_ReportHomingStatus") + "\n#endif\n"
-    usb_functions_text += "\n" + "\n".join(map(function, usb_functions[4:6]))
+    usb_functions_text += "\n" + "\n".join(map(function, usb_functions[4:7]))
     usb_functions_text += "\n" + function("Motorevo_ReportCommandFeedback")
     usb_functions_text += "\n#if DOGH7_MOTOR1_CALIBRATION\n" + "\n".join(map(function, homing_functions)) + "\n#endif\n"
-    usb_functions_text += "\n".join(map(function, usb_functions[6:]))
+    usb_functions_text += "\n".join(map(function, usb_functions[7:]))
     (directory / "usb_motor_under_test.inc").write_text(generated + "\n" + usb_functions_text)
     motor_binary = directory / "test_usb_motor"
     subprocess.run([

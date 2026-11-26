@@ -13,7 +13,7 @@ from usb_cdc import UsbCdcPort
 
 
 AXES = "ABCDEF"
-POSITION_LIMITS = ((0, 90), (0, 90), (-35, 35)) * 2
+POSITION_LIMITS = ((0, 85), (0, 90), (-35, 35), (0, 90), (0, 90), (-35, 35))
 SPEED_LIMITS = (1, 3, 3) * 2
 
 
@@ -23,6 +23,8 @@ def validate(command, single_axis=False):
     if single_axis and command == "OAZ":
         return command
     axes = "A" if single_axis else AXES
+    if re.fullmatch(rf"ZERO[{axes}]", command):
+        return command
     decimal = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)"
     if single_axis and command.startswith("H"):
         home = re.fullmatch(rf"HAT({decimal})V({decimal})D({decimal})M({decimal})Z", command)
@@ -30,8 +32,8 @@ def validate(command, single_axis=False):
             raise ValueError("自动找零格式：HAT<接触扭矩>V<速度>D<最大行程度数>M<中止扭矩>Z")
         threshold, speed, travel, abort = map(float, home.groups())
         if not (all(map(math.isfinite, (threshold, speed, travel, abort))) and
-                .05 <= threshold < abort <= 50 and .005 <= speed <= .3 and 1 <= travel <= 90):
-            raise ValueError("找零参数：0.05≤T<M≤50 Nm，0.005≤V≤0.3 rad/s，1≤D≤90 度")
+                .05 <= threshold < abort <= 50 and .005 <= speed <= .3 and 5 < travel <= 90):
+            raise ValueError("找零参数：0.05≤T<M≤50 Nm，0.005≤V≤0.3 rad/s，5<D≤90 度")
         return command
     position = re.fullmatch(
         "".join(rf"{axis}L({decimal})V({decimal})" for axis in axes) + "Z", command,
@@ -41,16 +43,16 @@ def validate(command, single_axis=False):
     )
     if len(command) > 256 or (position is None and velocity is None):
         if single_axis:
-            raise ValueError("1 号标定命令：AL30V0.03Z、VA-0.03Z、SZ、QZ 或 OAZ")
-        raise ValueError("命令格式：AL30V0.3BL30V0.3CL30V0.3DL30V0.3EL30V0.3FL30V0.3Z、VA0B0C0D0E0F0Z、SZ 或 QZ")
+            raise ValueError("1 号标定命令：AL30V0.03Z、VA-0.03Z、SZ、QZ、OAZ 或 ZEROA")
+        raise ValueError("命令格式：AL30V0.3BL30V0.3CL30V0.3DL30V0.3EL30V0.3FL30V0.3Z、VA0B0C0D0E0F0Z、SZ、QZ 或 ZEROA～ZEROF")
     numbers = list(map(float, (position or velocity).groups()))
     if not all(map(math.isfinite, numbers)):
         raise ValueError("数值必须有限")
     if position:
         if not all(lower <= angle <= upper for angle, (lower, upper) in
                    zip(numbers[::2], POSITION_LIMITS)):
-            raise ValueError("1 号角度范围为 0～90 度" if single_axis else
-                             "A/B/D/E 角度范围为 0～90 度，C/F 为 -35～35 度")
+            raise ValueError("1 号角度范围为 0～85 度" if single_axis else
+                             "A 角度范围为 0～85 度，B/D/E 为 0～90 度，C/F 为 -35～35 度")
         if not all(0 < speed <= limit for speed, limit in zip(numbers[1::2], SPEED_LIMITS)):
             raise ValueError("1 号位置速度须为正数且 ≤1 rad/s" if single_axis else
                              "位置速度须为正数：A/D ≤1 rad/s，B/C/E/F ≤3 rad/s")
@@ -111,6 +113,7 @@ def main(single_axis=False):
     except ValueError as error:
         parser.error(str(error))
     homing = single_axis and args.command.startswith("H")
+    zeroing = args.command.startswith("ZERO")
     if args.seconds is None:
         args.seconds = 150 if homing else 2
     if not math.isfinite(args.seconds) or args.seconds <= 0:
@@ -139,7 +142,7 @@ def main(single_axis=False):
         while time.monotonic() < deadline:
             now = time.monotonic()
             if (not sent or (velocity and args.rate is not None)) and now >= next_send:
-                write_all(link.fd, args.command.encode("ascii"))
+                write_all(link.fd, (args.command + ("\n" if zeroing else "")).encode("ascii"))
                 if homing:
                     homing_started = True
                 if args.rate is not None:
@@ -160,6 +163,8 @@ def main(single_axis=False):
                     print(text, flush=True)
                     if text.startswith("ERR "):
                         raise ValueError(f"板端报告：{text}")
+                    if zeroing and text == f"OK ZERO {args.command[-1]} FLASH":
+                        return
                     if homing:
                         if text == "OK HOME A START":
                             homing_acknowledged = True
@@ -171,6 +176,8 @@ def main(single_axis=False):
                             return
                 if len(received) > 4096:
                     raise ValueError("未收到合法的换行反馈；请确认烧录的是 USB 电机固件")
+        if zeroing:
+            raise TimeoutError("未收到驱动器设零确认，请先用 QZ 检查实际角度")
         if not received_any:
             raise TimeoutError("未收到板子反馈，请检查是否烧录 Debug / Release 电机固件")
         if homing and not homing_done:

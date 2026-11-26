@@ -93,6 +93,119 @@ static void assert_targets(const float angles[])
   for(unsigned i=0;i<MOTOR_COUNT;i++) near(motor_states[i].target_position_deg,angles[i]);
 }
 
+static void stationary_feedback(void)
+{
+  feedback();
+  for (unsigned i = 0; i < MOTOR_COUNT; i++) motor_states[i].feedback_velocity_rad_s = 0.0f;
+}
+
+static void settle_for_zero(void)
+{
+  command("SZ");
+  for (unsigned elapsed = 0; elapsed <= MOTOR_ZERO_STATIONARY_MS; elapsed += 5U)
+  {
+    tick += 5U;
+    stationary_feedback();
+    service();
+  }
+  clear_output();
+}
+
+static void test_drive_zero(void)
+{
+  const uint8_t expected[] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFE};
+  motor_states[0].feedback_seen = 0U;
+  clear_output();
+  command("ZEROA\n");
+  assert(strstr(output, "ERR FEEDBACK") && zero_frame_count == 0);
+  clear_output();
+  feedback();
+  command("ZEROA\n");
+  assert(strstr(output, "ERR ZERO_MOVING") && zero_frame_count == 0);
+  settle_for_zero();
+
+  motor_states[0].feedback_position_rad += .25f * MOTOR_DEG_TO_RAD;
+  motor_states[0].feedback_velocity_rad_s = .02f;
+  command("ZEROA\n");
+  assert(strstr(output, "ERR ZERO_MOVING") && zero_frame_count == 0);
+  settle_for_zero();
+
+  command("ZEROAB\nZEROX\n");
+  assert(strstr(output, "ERR FORMAT") && zero_frame_count == 0);
+  clear_output();
+  command("ZE");
+  command("ROA");
+  assert(zero_frame_count == 0);
+  tick += MOTOR_USB_ZERO_IDLE_MS;
+  stationary_feedback();
+  service();
+  assert(zero_frame_count == 1 && zero_frame_id == 0x101);
+
+  for (unsigned axis = 0; axis < MOTOR_COUNT; axis++)
+  {
+    if (axis != 0U)
+    {
+      char request[] = "ZEROA\r\n";
+      request[4] = (char)('A' + axis);
+      command(request);
+    }
+    assert(zero_frame_count == axis + 1U && zero_frame_id == 0x101U + axis);
+    assert(!memcmp(zero_frame_data, expected, sizeof(expected)));
+    assert(motor_states[axis].control_output_suspended);
+
+    clear_output();
+    command("ZEROA\n" SIX_POSITION);
+    assert(strstr(output, "ERR ZERO_BUSY") && zero_frame_count == axis + 1U);
+    assert(!strstr(output, "OK ZERO"));
+    motor_states[axis].position_zero_rad = .1f;
+    zero_tx_pending = 0U;
+    fdcan_registers.TXBTO = 1U;
+    service();
+    assert(!motor_states[axis].feedback_seen);
+    near(motor_states[axis].position_zero_rad, 0);
+    near(motor_states[axis].command_position_rad, 0);
+
+    tick += MOTOR_ZERO_FLASH_MS - 1U;
+    stationary_feedback();
+    motor_states[axis].feedback_position_rad = 0.0f;
+    service();
+    assert(!strstr(output, "OK ZERO"));
+    ++tick;
+    service();
+    char reply[] = "OK ZERO A FLASH\r\n";
+    reply[8] = (char)('A' + axis);
+    assert(strstr(output, reply));
+    settle_for_zero();
+  }
+
+  zero_queue_status = HAL_BUSY;
+  command("ZEROA\n");
+  assert(strstr(output, "ERR ZERO_TX") && zero_frame_count == MOTOR_COUNT);
+  zero_queue_status = HAL_OK;
+  clear_output();
+  command("ZEROA\n");
+  tick += MOTOR_ZERO_TX_TIMEOUT_MS;
+  service();
+  service();
+  assert(zero_abort_count == 1U && strstr(output, "ERR ZERO_TX"));
+  assert(!strstr(output, "OK ZERO") && motor_usb_zero.axis_number == 0U);
+
+  settle_for_zero();
+  command("ZEROA\n");
+  zero_tx_pending = 0U;
+  fdcan_registers.TXBTO = 1U;
+  service();
+  tick += MOTOR_ZERO_VERIFY_TIMEOUT_MS;
+  stationary_feedback();
+  service();
+  assert(strstr(output, "ERR ZERO_VERIFY") && !strstr(output, "OK ZERO"));
+  assert(motor_states[0].control_output_suspended);
+  command(SIX_POSITION);
+  assert(!motor_states[0].control_output_suspended);
+  command("SZ");
+  clear_output();
+}
+
 static void test_parser(void)
 {
   MotorCommandParser parser={0}; MotorCommand value;
@@ -222,7 +335,7 @@ static void test_framing_and_movement(void)
 
 static void test_ranges_and_feedback_guards(void)
 {
-  const float lower[]={0,0,-35,0,0,-35},upper[]={90,90,35,90,90,35};
+  const float lower[]={0,0,-35,0,0,-35},upper[]={85,90,35,90,90,35};
   float angles[MOTOR_COUNT]={0},speeds[MOTOR_COUNT]={.3f,.3f,.3f,.3f,.3f,.3f};
   char text[MOTOR_COMMAND_FRAME_CAPACITY];
   for(unsigned selected=0;selected<MOTOR_COUNT;selected++)
@@ -268,7 +381,8 @@ static void test_ranges_and_feedback_guards(void)
 static void test_velocity_and_sessions(void)
 {
   fresh_zero();command("VA1B1C1D1E1F1Z");advance_control(3000);
-  for(unsigned i=0;i<MOTOR_COUNT;i++) near(motor_states[i].target_position_deg,i%3==2 ? 35 : 90);
+  const float upper[]={85,90,35,90,90,35};
+  assert_targets(upper);
   command("VA-1B-1C-1D-1E-1F-1Z");advance_control(3000);
   for(unsigned i=0;i<MOTOR_COUNT;i++) near(motor_states[i].target_position_deg,i%3==2 ? -35 : 0);
   fresh_zero();command(SIX_POSITION);command("AL20V.3BL20V.3");
@@ -287,10 +401,46 @@ static void test_velocity_and_sessions(void)
   clear_output();
 }
 
+static void test_outside_limits_reject_all_axes(void)
+{
+  const float original_targets[MOTOR_COUNT] = {0};
+  for (unsigned axis = 0; axis < MOTOR_COUNT; ++axis)
+  {
+    for (unsigned upper = 0; upper < 2U; ++upper)
+    {
+      fresh_zero();
+      MotorState_t *motor = &motor_states[axis];
+      float outside_deg = upper ? motor->position_max_deg + 5.1f : motor->position_min_deg - 5.1f;
+      motor->feedback_position_rad = outside_deg * MOTOR_DEG_TO_RAD;
+      char expected[] = "ERR POS_LIMIT A\r\n";
+      expected[14] = (char)('A' + axis);
+      command(SIX_POSITION);
+      assert(strstr(output, expected));
+      assert_targets(original_targets);
+      clear_output();
+      command(upper ? "VA-.3B-.3C-.3D-.3E-.3F-.3Z" : "VA.3B.3C.3D.3E.3F.3Z");
+      assert(strstr(output, expected) && !motor_usb_motion_active);
+      assert_targets(original_targets);
+      command("SZ");
+      assert(motor->control_output_suspended);
+      near(motor->target_position_deg, outside_deg);
+
+      float margin_deg = upper ? motor->position_max_deg + 5.0f : motor->position_min_deg - 5.0f;
+      motor->feedback_position_rad = margin_deg * MOTOR_DEG_TO_RAD;
+      clear_output();
+      command(SIX_POSITION);
+      assert(!strstr(output, "ERR ") && motor_usb_motion_active);
+      near(motor->command_position_rad, margin_deg * MOTOR_DEG_TO_RAD);
+    }
+  }
+}
+
 int main(void)
 {
   test_parser();configure();motor_usb_session=UsbMotor_Session();
   test_report();test_framing_and_movement();test_ranges_and_feedback_guards();test_velocity_and_sessions();
+  test_outside_limits_reject_all_axes();
+  test_drive_zero();
   /* Fill RX while main is busy. OUT NAKs; draining resumes without lost bytes. */
   uint8_t block[64], readback[256]; memset(block,'x',64);
   for (unsigned i=0; i<16; i++) send_bytes(block,64);
@@ -344,7 +494,7 @@ int main(void)
   drain_tx(); assert(output_length==4096 && !strstr(output,"(id="));
   assert(!usb_motor_diagnostics.rx_error_count);
   puts("PASS: real CDC callbacks, A..F Z-terminated commands, atomic limits, full six-motor feedback,");
-  puts("      fresh-feedback gating, stop, latched speed to both limits, partial-frame timeout, reset,");
+  puts("      single-drive Flash zero, fresh-feedback gating, stop, speed limits, frame timeout, reset,");
   puts("      RX NAK / wrap, TX lifetime / wrap / full queue and busy retry.");
   return 0;
 }

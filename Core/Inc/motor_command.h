@@ -5,7 +5,8 @@
 
 typedef enum { MOTOR_COMMAND_POSITION, MOTOR_COMMAND_VELOCITY,
                MOTOR_COMMAND_STOP, MOTOR_COMMAND_QUERY,
-               MOTOR_COMMAND_SET_ZERO, MOTOR_COMMAND_HOME } MotorCommandKind;
+               MOTOR_COMMAND_SET_ZERO, MOTOR_COMMAND_HOME,
+               MOTOR_COMMAND_SET_DRIVE_ZERO } MotorCommandKind;
 #ifndef DOGH7_MOTOR1_CALIBRATION
 #define DOGH7_MOTOR1_CALIBRATION 0
 #endif
@@ -16,6 +17,7 @@ typedef enum { MOTOR_COMMAND_POSITION, MOTOR_COMMAND_VELOCITY,
 #endif
 typedef struct {
   MotorCommandKind kind;
+  uint8_t axis;
   float values[MOTOR_COMMAND_AXIS_COUNT];
   float speeds_rad_s[MOTOR_COMMAND_AXIS_COUNT];
   float home_contact_nm, home_abort_nm, home_travel_deg;
@@ -25,7 +27,7 @@ typedef struct { char data[MOTOR_COMMAND_FRAME_CAPACITY]; uint16_t length; uint8
 typedef enum { MOTOR_PARSE_NONE, MOTOR_PARSE_READY, MOTOR_PARSE_ERROR } MotorParseResult;
 
 void MotorCommand_Reset(MotorCommandParser *parser);
-/* Z ends every frame. Calibration builds accept axis A only, plus OAZ to set zero. */
+/* Z ends ordinary frames. ZERO<axis> also accepts a newline or a USB idle gap. */
 MotorParseResult MotorCommand_Feed(MotorCommandParser *parser, uint8_t byte,
                                   MotorCommand *command);
 

@@ -10,6 +10,30 @@
 #include <stdio.h>
 #include <string.h>
 
+static FDCAN_TypeDef fdcan_registers;
+static FDCAN_HandleTypeDef hfdcan1 = {&fdcan_registers};
+static unsigned zero_frame_count, zero_abort_count;
+static uint16_t zero_frame_id;
+static uint8_t zero_frame_data[8], zero_tx_pending;
+static HAL_StatusTypeDef zero_queue_status;
+
+static HAL_StatusTypeDef Motorevo_Send8(uint16_t id, const uint8_t data[8])
+{
+  if (zero_queue_status != HAL_OK) return zero_queue_status;
+  zero_frame_count++;
+  zero_frame_id = id;
+  memcpy(zero_frame_data, data, sizeof(zero_frame_data));
+  zero_tx_pending = 1U;
+  fdcan_registers.TXBTO = 0U;
+  return HAL_OK;
+}
+static uint32_t HAL_FDCAN_GetLatestTxFifoQRequestBuffer(const FDCAN_HandleTypeDef *handle)
+{ assert(handle == &hfdcan1); return 1U; }
+static uint32_t HAL_FDCAN_IsTxBufferMessagePending(const FDCAN_HandleTypeDef *handle, uint32_t buffer)
+{ assert(handle == &hfdcan1 && buffer == 1U); return zero_tx_pending; }
+static HAL_StatusTypeDef HAL_FDCAN_AbortTxRequest(FDCAN_HandleTypeDef *handle, uint32_t buffer)
+{ assert(handle == &hfdcan1 && buffer == 1U); zero_abort_count++; zero_tx_pending = 0U; return HAL_OK; }
+
 #include "usb_motor_under_test.inc"
 
 USBD_HandleTypeDef hUsbDeviceFS;
