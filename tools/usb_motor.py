@@ -13,7 +13,7 @@ from usb_cdc import UsbCdcPort
 
 
 AXES = "ABCDEF"
-POSITION_LIMITS = ((0, 85), (0, 90), (-35, 35), (0, 90), (0, 90), (-35, 35))
+POSITION_LIMITS = ((0, 90), (0, 90), (-35, 35)) * 2
 SPEED_LIMITS = (1, 3, 3) * 2
 
 
@@ -51,8 +51,8 @@ def validate(command, single_axis=False):
     if position:
         if not all(lower <= angle <= upper for angle, (lower, upper) in
                    zip(numbers[::2], POSITION_LIMITS)):
-            raise ValueError("1 号角度范围为 0～85 度" if single_axis else
-                             "A 角度范围为 0～85 度，B/D/E 为 0～90 度，C/F 为 -35～35 度")
+            raise ValueError("1 号角度范围为 0～90 度" if single_axis else
+                             "A/B/D/E 角度范围为 0～90 度，C/F 为 -35～35 度")
         if not all(0 < speed <= limit for speed, limit in zip(numbers[1::2], SPEED_LIMITS)):
             raise ValueError("1 号位置速度须为正数且 ≤1 rad/s" if single_axis else
                              "位置速度须为正数：A/D ≤1 rad/s，B/C/E/F ≤3 rad/s")

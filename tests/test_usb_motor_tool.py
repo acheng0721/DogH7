@@ -25,13 +25,13 @@ def position(angles, speeds=(.3,) * 6):
 class UsbMotorToolTest(unittest.TestCase):
     def test_validation(self):
         for command in (POSITION, position([0] * 6),
-                        position([85, 90, -35, 90, 90, 35], [1, 3, 3, 1, 3, 3]),
+                        position([90, 90, -35, 90, 90, 35], [1, 3, 3, 1, 3, 3]),
                         position([0, 0, 35, 0, 0, -35]),
                         "VA-1B3C3D1E-3F-3Z", "VA+.3B-.3C-.3D+.3E-.3F-.3Z",
                         "VA0B0C0D0E0F0Z", "SZ", "QZ"):
             self.assertEqual(validate(command), command)
         for axis in range(6):
-            low, high = ((0, 85), (0, 90), (-35, 35), (0, 90), (0, 90), (-35, 35))[axis]
+            low, high = (((0, 90), (0, 90), (-35, 35)) * 2)[axis]
             for invalid_angle in (low - .1, high + .1):
                 angles = [0] * 6
                 angles[axis] = invalid_angle
@@ -120,7 +120,7 @@ class UsbMotorToolTest(unittest.TestCase):
         self.assertEqual(self.run_tool("QZ"), b"QZ")
         self.assertEqual(self.run_tool("SZ"), b"SZ")
         self.assertEqual(self.run_tool(POSITION), POSITION.encode())
-        command = position([85, 90, -35, 90, 90, -35], [.333333] * 6)
+        command = position([90, 90, -35, 90, 90, -35], [.333333] * 6)
         self.assertGreater(len(command), 64)
         self.assertEqual(self.run_tool(command), command.encode())
 

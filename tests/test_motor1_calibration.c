@@ -346,7 +346,7 @@ static void test_outside_limits(void)
   Motorevo_RunControlCycle(tick);
   near(motor->command_velocity_rad_s, .3f);
 
-  feedback(90.1f, 0);
+  feedback(95.1f, 0);
   output_length = 0; output[0] = 0;
   service();
   assert(!motor_usb_motion_active && strstr(output, "ERR POS_LIMIT A"));
@@ -357,7 +357,7 @@ static void test_outside_limits(void)
 static void test_limit_margin_recovery(void)
 {
   MotorState_t *motor = &motor_states[0];
-  const float positions[] = {-5.0f, 90.0f};
+  const float positions[] = {-5.0f, 95.0f};
   const char *inward[] = {"VA0.3Z", "VA-0.3Z"};
   const char *outward[] = {"VA-0.3Z", "VA0.3Z"};
   for (unsigned i = 0; i < 2U; i++)
@@ -487,9 +487,9 @@ int main(void)
   command("AL20V0.03BL0V.3CL0V.3DL0V.3EL0V.3FL0V.3Z");
   assert(strstr(output,"ERR FORMAT"));near(motor_states[0].target_position_deg,20);
   command("AL-1V.03Z");assert(strstr(output,"ERR RANGE"));
-  command("AL85V.03Z");assert(!strstr(output,"ERR "));
-  command("AL85.1V.03Z");assert(strstr(output,"ERR RANGE"));
-  near(motor_states[0].target_position_deg,85);
+  command("AL90V.03Z");assert(!strstr(output,"ERR "));
+  command("AL90.1V.03Z");assert(strstr(output,"ERR RANGE"));
+  near(motor_states[0].target_position_deg,90);
   command("VA-0.03Z");assert(!strstr(output,"ERR "));
   near(motor_states[0].velocity_command_rad_s,-.03f);
   command("OAZ");assert(strstr(output,"ERR ZERO_MOVING"));

@@ -144,7 +144,7 @@ static void feedback(unsigned index, float degrees, float velocity)
  * The ideal plant follows the previous reference and supplies fresh feedback. */
 static void test_axis_limit_control(void)
 {
-  const float lower[] = {0,0,-35,0,0,-35}, upper[] = {85,90,35,90,90,35};
+  const float lower[] = {0,0,-35,0,0,-35}, upper[] = {90,90,35,90,90,35};
   for (unsigned i=0; i<MOTOR_COUNT; i++)
   {
     assert(motor_states[i].position_min_deg == lower[i]);
@@ -189,7 +189,7 @@ static void test_axis_limit_control(void)
         }
       }
   }
-  puts("PASS: A 0..85, B/D/E 0..90, C/F -35..35, full-span position/velocity and endpoint holds.");
+  puts("PASS: A/B/D/E 0..90, C/F -35..35, full-span position/velocity and endpoint holds.");
 }
 
 int main(void)

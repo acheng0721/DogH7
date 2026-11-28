@@ -130,6 +130,12 @@ static void test_drive_zero(void)
   assert(strstr(output, "ERR ZERO_MOVING") && zero_frame_count == 0);
   settle_for_zero();
 
+  tick += MOTOR_FEEDBACK_FRESH_MS + 1U;
+  stationary_feedback();
+  command("ZEROA\n");
+  assert(strstr(output, "ERR ZERO_MOVING") && zero_frame_count == 0);
+  settle_for_zero();
+
   command("ZEROAB\nZEROX\n");
   assert(strstr(output, "ERR FORMAT") && zero_frame_count == 0);
   clear_output();
@@ -335,7 +341,7 @@ static void test_framing_and_movement(void)
 
 static void test_ranges_and_feedback_guards(void)
 {
-  const float lower[]={0,0,-35,0,0,-35},upper[]={85,90,35,90,90,35};
+  const float lower[]={0,0,-35,0,0,-35},upper[]={90,90,35,90,90,35};
   float angles[MOTOR_COUNT]={0},speeds[MOTOR_COUNT]={.3f,.3f,.3f,.3f,.3f,.3f};
   char text[MOTOR_COMMAND_FRAME_CAPACITY];
   for(unsigned selected=0;selected<MOTOR_COUNT;selected++)
@@ -381,7 +387,7 @@ static void test_ranges_and_feedback_guards(void)
 static void test_velocity_and_sessions(void)
 {
   fresh_zero();command("VA1B1C1D1E1F1Z");advance_control(3000);
-  const float upper[]={85,90,35,90,90,35};
+  const float upper[]={90,90,35,90,90,35};
   assert_targets(upper);
   command("VA-1B-1C-1D-1E-1F-1Z");advance_control(3000);
   for(unsigned i=0;i<MOTOR_COUNT;i++) near(motor_states[i].target_position_deg,i%3==2 ? -35 : 0);

@@ -32,7 +32,7 @@ VS Code 的 `Debug with OpenOCD` 和 `USB Motor control with OpenOCD` 使用 Deb
 
 | 电机 / CAN ID | 位置范围 | 外接减速比 | 方向系数 | 输出轴速度上限 |
 | --- | --- | --- | --- | --- |
-| A / 1 | 0～85° | 3 | +1 | ±1 rad/s |
+| A / 1 | 0～90° | 3 | +1 | ±1 rad/s |
 | D / 4 | 0～90° | 3 | −1 | ±1 rad/s |
 | B / 2 | 0～90° | 1 | −1 | ±3 rad/s |
 | E / 5 | 0～90° | 1 | +1 | ±3 rad/s |

@@ -58,7 +58,7 @@ static void step(MotorState_t *motor, unsigned milliseconds)
 static void test_full_move(unsigned index, int reverse, float speed, unsigned duration)
 {
   float lower = index % 3 == 2 ? -35 : 0;
-  float upper = index == 0 ? 85 : (index % 3 == 2 ? 35 : 90);
+  float upper = index % 3 == 2 ? 35 : 90;
   MotorState_t motor = axis(index, reverse ? upper : lower, reverse ? lower : upper, speed);
   float sign = reverse ? -1 : 1;
   float origin = motor.command_position_rad;
@@ -116,8 +116,8 @@ int main(void)
 {
   for (unsigned index = 0; index < MOTOR_COUNT; index++)
   {
-    unsigned slow_duration = index == 0 ? 4950 : (index % 3 == 2 ? 4075 : 5240);
-    unsigned fast_duration = index == 0 ? 1485 : (index % 3 == 2 ? 1225 : 1575);
+    unsigned slow_duration = index % 3 == 2 ? 4075 : 5240;
+    unsigned fast_duration = index % 3 == 2 ? 1225 : 1575;
     test_full_move(index, 0, .3f, slow_duration);
     test_full_move(index, 1, .3f, slow_duration);
     test_full_move(index, 0, 1, fast_duration);

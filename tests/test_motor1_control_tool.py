@@ -20,10 +20,10 @@ REPORT = (b"[100 ms] A(id=1) angle=+30.00 deg | speed=+0.000 rad/s"
 
 class CalibrationClientTest(unittest.TestCase):
     def test_single_axis_validation(self):
-        for command in ("AL0V.03Z", "AL85V1Z", "VA-1Z", "VA0Z", "OAZ", "ZEROA", "SZ", "QZ",
+        for command in ("AL0V.03Z", "AL90V1Z", "VA-1Z", "VA0Z", "OAZ", "ZEROA", "SZ", "QZ",
                         "HAT1V0.03D60M2Z", "HAT0.80V0.10D7M1.20Z", "HAT0.90V0.30D7M1.20Z"):
             self.assertEqual(validate(command, single_axis=True), command)
-        for command in ("AL-1V.03Z", "AL85.1V.03Z", "AL0V0Z", "VA1.1Z", "OBZ", "ZEROB",
+        for command in ("AL-1V.03Z", "AL90.1V.03Z", "AL0V0Z", "VA1.1Z", "OBZ", "ZEROB",
                         "AL0V.3BL0V.3CL0V.3DL0V.3EL0V.3FL0V.3Z",
                         "HAT0V.03D10M2Z", "HAT1V.03D10M1Z", "HAT1V.301D10M2Z",
                         "HAT1V.03D5M2Z", "HAT1V.03D91M2Z", "HATnanV.03D10M2Z", "HAT1V.03D10Z"):

@@ -119,7 +119,7 @@
 #define MOTOR_POSITION_MARGIN_RAD    (5.0f * MOTOR_DEG_TO_RAD)
 /* 各电机的外部输出轴软件限位，零位沿用机械零位，单位为度。 */
 #define MOTOR1_POSITION_MIN_DEG      (  0.0f)
-#define MOTOR1_POSITION_MAX_DEG      ( 85.0f)
+#define MOTOR1_POSITION_MAX_DEG      ( 90.0f)
 #define MOTOR2_POSITION_MIN_DEG      (  0.0f)
 #define MOTOR2_POSITION_MAX_DEG      ( 90.0f)
 #define MOTOR3_POSITION_MIN_DEG      (-35.0f)
@@ -136,7 +136,7 @@
 #define MOTOR4_GEAR_RATIO              MOTOR1_GEAR_RATIO
 #define MOTOR4_DIRECTION               (-MOTOR1_DIRECTION) /* 4 号相对原方向取反 */
 #define MOTOR4_POSITION_MIN_DEG        MOTOR1_POSITION_MIN_DEG
-#define MOTOR4_POSITION_MAX_DEG        ( 90.0f)
+#define MOTOR4_POSITION_MAX_DEG        MOTOR1_POSITION_MAX_DEG
 #define MOTOR4_POSITION_SPEED_DEG_S    MOTOR1_POSITION_SPEED_DEG_S
 #define MOTOR5_GEAR_RATIO              MOTOR2_GEAR_RATIO
 #define MOTOR5_DIRECTION               (-MOTOR2_DIRECTION) /* 5 号相对原方向取反 */
@@ -284,6 +284,7 @@ typedef struct
   uint8_t recovery_enable_pending;       /* 已清错，正在等待重新使能 */
 #if !DOGH7_ECHO_DEMO
   uint32_t zero_stationary_since;
+  uint32_t zero_last_feedback_tick;
   float zero_stationary_position_rad;
   uint8_t zero_stationary;
   uint8_t control_output_suspended;    /* 设零或越界后等待有效运动命令。 */
@@ -2169,6 +2170,8 @@ static void Motorevo_ServiceUsb(uint32_t now)
         fabsf(motor->feedback_velocity_rad_s) <= MOTOR_ZERO_STATIONARY_RAD_S)
     {
       if (!motor->zero_stationary ||
+          (uint32_t)(motor->last_feedback_tick - motor->zero_last_feedback_tick) >
+            MOTOR_FEEDBACK_FRESH_MS ||
           fabsf(motor->feedback_position_rad - motor->zero_stationary_position_rad) >
             MOTOR_ZERO_STATIONARY_DRIFT_RAD)
       {
@@ -2176,6 +2179,7 @@ static void Motorevo_ServiceUsb(uint32_t now)
         motor->zero_stationary_since = now;
         motor->zero_stationary_position_rad = motor->feedback_position_rad;
       }
+      motor->zero_last_feedback_tick = motor->last_feedback_tick;
     }
     else motor->zero_stationary = 0U;
   }
