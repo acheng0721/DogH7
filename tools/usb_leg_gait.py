@@ -17,15 +17,17 @@ Safety design:
      sends SZ on exit, error, or Ctrl+C.
 """
 import argparse
+import csv
 from dataclasses import dataclass
 import glob
 import math
 import os
 import re
 import select
+import signal
 import sys
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from leg_kinematics import (
     GaitParams,
@@ -125,11 +127,177 @@ def assemble_six_axes(
     return (*other_vals, *active_vals)
 
 
+class GaitDiagnosticsLogger:
+    """In-memory high-resolution logger for PC CMD timing and MCU FB telemetry (flushed on exit)."""
+
+    COLUMNS = (
+        "event", "stage", "host_t_ms", "mcu_ms", "mcu_dt_ms", "tx_dt_ms", "tx_write_us",
+        "step_idx", "phase",
+        "cmd_k_deg", "cmd_p_deg", "cmd_r_deg", "cmd_vk_rad_s", "cmd_vp_rad_s", "cmd_vr_rad_s",
+        "act_k_deg", "act_p_deg", "act_r_deg", "act_vk_rad_s", "act_vp_rad_s", "act_vr_rad_s",
+        "tq_k_nm", "tq_p_nm", "tq_r_nm", "age_k_ms", "age_p_ms", "age_r_ms",
+        "err_k_deg", "err_p_deg", "err_r_deg", "hold0_deg", "hold1_deg", "hold2_deg",
+    )
+
+    def __init__(self, active_axes: Tuple[str, str, str], other_axes: Tuple[str, str, str]):
+        self.active_axes = active_axes
+        self.other_axes = other_axes
+        self.t_origin = time.monotonic()
+        self.stage = "init"
+        self.rows: List[Tuple] = []
+        self._last_cmd_t: Optional[float] = None
+        self._last_mcu_ms: Optional[int] = None
+        self._last_step_idx: int = -1
+        self._last_phase: float = 0.0
+        self._last_cmd_angles: Optional[Tuple[float, float, float]] = None
+        self._last_cmd_speeds: Optional[Tuple[float, float, float]] = None
+
+    def reset_origin(self, stage: str) -> None:
+        self.t_origin = time.monotonic()
+        self.stage = stage
+        self._last_cmd_t = None
+
+    def set_stage(self, stage: str) -> None:
+        self.stage = stage
+
+    def log_cmd(
+        self,
+        now: float,
+        write_us: float,
+        step_idx: int,
+        phase: float,
+        cmd_angles: Tuple[float, float, float],
+        cmd_speeds: Tuple[float, float, float],
+    ) -> None:
+        tx_dt_ms = "" if self._last_cmd_t is None else f"{(now - self._last_cmd_t) * 1000.0:.3f}"
+        self._last_cmd_t = now
+        self._last_step_idx = step_idx
+        self._last_phase = phase
+        self._last_cmd_angles = cmd_angles
+        self._last_cmd_speeds = cmd_speeds
+        self.rows.append((
+            "CMD", self.stage, f"{(now - self.t_origin) * 1000.0:.3f}",
+            "", "", tx_dt_ms, f"{write_us:.1f}",
+            step_idx, f"{phase:.5f}",
+            f"{cmd_angles[0]:.3f}", f"{cmd_angles[1]:.3f}", f"{cmd_angles[2]:.3f}",
+            f"{cmd_speeds[0]:.4f}", f"{cmd_speeds[1]:.4f}", f"{cmd_speeds[2]:.4f}",
+            "", "", "", "", "", "",
+            "", "", "", "", "", "",
+            "", "", "", "", "", "",
+        ))
+
+    def log_fb_block(self, now: float, snapshot: Dict[str, AxisFeedback]) -> None:
+        a0, a1, a2 = self.active_axes
+        h0, h1, h2 = self.other_axes
+        if not all(ax in snapshot and snapshot[ax].ok for ax in (a0, a1, a2, h0, h1, h2)):
+            return
+        fb0, fb1, fb2 = snapshot[a0], snapshot[a1], snapshot[a2]
+        fh0, fh1, fh2 = snapshot[h0], snapshot[h1], snapshot[h2]
+        mcu_ms = fb0.mcu_ms
+        mcu_dt = "" if self._last_mcu_ms is None else str(mcu_ms - self._last_mcu_ms)
+        self._last_mcu_ms = mcu_ms
+
+        if self._last_cmd_angles is not None and self._last_cmd_speeds is not None:
+            ck, cp, cr = self._last_cmd_angles
+            vk, vp, vr = self._last_cmd_speeds
+            cmd_cols = (
+                f"{ck:.3f}", f"{cp:.3f}", f"{cr:.3f}",
+                f"{vk:.4f}", f"{vp:.4f}", f"{vr:.4f}",
+            )
+            err_cols = (
+                f"{ck - fb0.angle_deg:.3f}",
+                f"{cp - fb1.angle_deg:.3f}",
+                f"{cr - fb2.angle_deg:.3f}",
+            )
+        else:
+            cmd_cols = ("", "", "", "", "", "")
+            err_cols = ("", "", "")
+
+        self.rows.append((
+            "FB", self.stage, f"{(now - self.t_origin) * 1000.0:.3f}",
+            mcu_ms, mcu_dt, "", "",
+            self._last_step_idx, f"{self._last_phase:.5f}",
+            *cmd_cols,
+            f"{fb0.angle_deg:.3f}", f"{fb1.angle_deg:.3f}", f"{fb2.angle_deg:.3f}",
+            f"{fb0.speed_rad_s:.4f}", f"{fb1.speed_rad_s:.4f}", f"{fb2.speed_rad_s:.4f}",
+            f"{fb0.torque_nm:.4f}", f"{fb1.torque_nm:.4f}", f"{fb2.torque_nm:.4f}",
+            fb0.age_ms, fb1.age_ms, fb2.age_ms,
+            *err_cols,
+            f"{fh0.angle_deg:.3f}", f"{fh1.angle_deg:.3f}", f"{fh2.angle_deg:.3f}",
+        ))
+
+    def save_and_print_summary(self, path: str) -> None:
+        parent = os.path.dirname(os.path.abspath(path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(path, "w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(self.COLUMNS)
+            writer.writerows(self.rows)
+
+        gait_cmds = [r for r in self.rows if r[0] == "CMD" and r[1] == "gait"]
+        gait_fbs = [r for r in self.rows if r[0] == "FB" and r[1] == "gait"]
+        tx_dts = sorted(float(r[5]) for r in gait_cmds if r[5] != "")
+        mcu_dts = sorted(float(r[4]) for r in gait_fbs if r[4] != "")
+        ages = [max(int(r[24]), int(r[25]), int(r[26])) for r in gait_fbs]
+        err_k = [abs(float(r[27])) for r in gait_fbs if r[27] != ""]
+        err_p = [abs(float(r[28])) for r in gait_fbs if r[28] != ""]
+        act_vk = [float(r[18]) for r in gait_fbs]
+        act_vp = [float(r[19]) for r in gait_fbs]
+        tq_k = [float(r[21]) for r in gait_fbs]
+        tq_p = [float(r[22]) for r in gait_fbs]
+
+        def pct(vals: List[float], p: float) -> float:
+            if not vals:
+                return 0.0
+            return vals[min(len(vals) - 1, int(round((len(vals) - 1) * p)))]
+
+        a0, a1, _ = self.active_axes
+        print(f"\n=== 诊断日志已保存: {path} (共 {len(self.rows)} 行) ===", flush=True)
+        if tx_dts:
+            print(
+                f"  [上位机发包间隔 tx_dt_ms] n={len(gait_cmds)} | "
+                f"min={tx_dts[0]:.2f} p50={pct(tx_dts, 0.5):.2f} p95={pct(tx_dts, 0.95):.2f} max={tx_dts[-1]:.2f} ms",
+                flush=True,
+            )
+        if mcu_dts:
+            print(
+                f"  [下位机反馈间隔 mcu_dt_ms] n={len(gait_fbs)} | "
+                f"min={mcu_dts[0]:.1f} p50={pct(mcu_dts, 0.5):.1f} p95={pct(mcu_dts, 0.95):.1f} max={mcu_dts[-1]:.1f} ms | "
+                f"max CAN age={max(ages)} ms",
+                flush=True,
+            )
+        if err_k and err_p:
+            rms_k = math.sqrt(sum(e * e for e in err_k) / len(err_k))
+            rms_p = math.sqrt(sum(e * e for e in err_p) / len(err_p))
+            print(
+                f"  [跟踪误差] {a0}(膝) max={max(err_k):.2f}° rms={rms_k:.2f}° | "
+                f"{a1}(大腿) max={max(err_p):.2f}° rms={rms_p:.2f}°",
+                flush=True,
+            )
+        if act_vk and act_vp:
+            print(
+                f"  [实测速度范围] {a0}=[{min(act_vk):+.3f}, {max(act_vk):+.3f}] rad/s | "
+                f"{a1}=[{min(act_vp):+.3f}, {max(act_vp):+.3f}] rad/s",
+                flush=True,
+            )
+            print(
+                f"  [实测扭矩范围] {a0}=[{min(tq_k):+.3f}, {max(tq_k):+.3f}] Nm | "
+                f"{a1}=[{min(tq_p):+.3f}, {max(tq_p):+.3f}] Nm",
+                flush=True,
+            )
+
+
 class UsbFeedbackReader:
     """Non-blocking line reader and safety checker for DogH7 USB CDC telemetry."""
 
-    def __init__(self, fd: int):
+    def __init__(
+        self,
+        fd: int,
+        on_block: Optional[Callable[[float, Dict[str, AxisFeedback]], None]] = None,
+    ):
         self.fd = fd
+        self.on_block = on_block
         self.buffer = bytearray()
         self.latest: Dict[str, AxisFeedback] = {}
         self.last_rx_time: float = 0.0
@@ -162,6 +330,9 @@ class UsbFeedbackReader:
             fb = parse_feedback_line(text, now)
             if fb is not None:
                 self.latest[fb.axis] = fb
+                if fb.axis == "F" and self.on_block is not None and len(self.latest) == 6:
+                    if all(self.latest[ax].mcu_ms == fb.mcu_ms for ax in AXES):
+                        self.on_block(now, self.latest)
         if len(self.buffer) > 8192:
             raise RuntimeError("USB 接收缓冲异常（未收到有效换行帧），请确认已烧录六电机固件")
         return lines
@@ -308,11 +479,12 @@ def print_plan_summary(plan: GaitPlan, motor_group: str) -> None:
         f"alpha0={math.degrees(g.calf_zero_angle_rad):.2f}°, "
         f"{a_lbl}=0 对应 URDF q3={g.knee_zero_urdf_deg:+.1f}°"
     )
+    mode_desc = f"mode={p.gait_mode}" if p.gait_mode == "ellipse" else f"mode=cycloid/{p.stance_profile}"
     print(
         f"步态参数: stand=({p.stand_x_m*1000:+.1f}, {(g.hip_lateral_offset_m+p.stand_y_offset_m)*1000:+.1f}, "
         f"{p.stand_z_m*1000:+.1f}) mm | stride=({p.stride_x_m*1000:.1f}, {p.stride_y_m*1000:.1f}) mm | "
         f"height={p.step_height_m*1000:.1f} mm | period={p.period_s:.2f} s | "
-        f"rate={plan.rate_hz:.1f} Hz ({len(plan.waypoints)} 点/周期, stance={p.stance_profile})"
+        f"rate={plan.rate_hz:.1f} Hz ({len(plan.waypoints)} 点/周期, {mode_desc})"
     )
     print(
         f"起始站立角 (phase=0): {a_lbl}={w0.knee_deg:.2f}°, {b_lbl}={w0.hip_pitch_deg:.2f}°, {c_lbl}={w0.hip_roll_deg:.2f}°"
@@ -398,8 +570,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--plot", metavar="PNG_PATH", help="可选：保存足端轨迹和关节曲线图")
     parser.add_argument("--stand-only", action="store_true", help="仅缓慢移动到起始站立姿态并保持，用于实机零位与方向核对")
     parser.add_argument("--stand-hold-s", type=float, default=3.0, help="--stand-only 模式下保持秒数（默认 3.0 s）")
-    parser.add_argument("--cycles", type=int, default=3, help="步态循环次数；0 表示持续运行直到 Ctrl+C（默认 3）")
-    parser.add_argument("--period", type=float, default=3.0, help="单个步态周期秒数（默认 3.0 s）")
+    parser.add_argument("--cycles", type=int, default=0, help="步态循环次数；0 表示持续运行直到 Ctrl+C（默认 0）")
+    parser.add_argument("--gait-mode", choices=("ellipse", "cycloid"), default="ellipse",
+                        help="步态轨迹模式：ellipse（默认，连续椭圆步态无停顿）或 cycloid（平底支撑+摆线抬腿）")
+    parser.add_argument("--period", type=float, default=None, help="单个步态周期秒数（ellipse 默认 2.0 s，cycloid 默认 3.0 s）")
     parser.add_argument("--stride-mm", type=float, default=80.0, help="前后步长 mm（默认 80 mm）")
     parser.add_argument("--height-mm", type=float, default=40.0, help="摆动相抬腿高度 mm（默认 40 mm）")
     parser.add_argument("--stand-x-mm", type=float, default=0.0, help="站立中心 X 坐标 mm，相对髋俯仰轴（默认 0 mm）")
@@ -407,8 +581,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--stride-y-mm", type=float, default=0.0, help="可选左右侧向步长 mm（默认 0 mm，保持侧摆=0°）")
     parser.add_argument("--stand-y-offset-mm", type=float, default=0.0, help="可选侧向偏移 mm（默认 0 mm）")
     parser.add_argument("--swing-ratio", type=float, default=0.5, help="摆动相占空比（默认 0.5）")
-    parser.add_argument("--stance-profile", choices=("linear", "smooth"), default="linear", help="支撑相速度曲线（默认 linear）")
+    parser.add_argument("--stance-profile", choices=("linear", "smooth"), default="smooth", help="支撑相速度曲线（默认 smooth，消除起落脚速度拐点）")
     parser.add_argument("--rate", type=float, default=50.0, help="USB 指令下发频率 Hz（默认 50 Hz）")
+    parser.add_argument("--lookahead-steps", type=int, default=2, help="单调段前瞻步数（默认 2，避免下位机 5 ms 步进提前到点把速度前馈清零）")
     parser.add_argument("--init-speed", type=float, default=0.25, help="起步移动到站立姿态的速度 rad/s（默认 0.25）")
     parser.add_argument("--hold-other", "--hold-def", dest="hold_other",
                         help="手动指定另一条腿三轴保持角度（度），例如 0,0,0；默认自动读取 QZ 保持当前角")
@@ -416,6 +591,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--roll-sign", type=int, choices=(-1, 1), default=1, help="侧摆轴相对 URDF 右后1_joint 的符号（默认 +1）")
     parser.add_argument("--margin-deg", type=float, default=2.0, help="软件限位内缩安全余量（默认 2.0°）")
     parser.add_argument("--telemetry-interval", type=float, default=0.25, help="运行期终端打印反馈间隔秒数（默认 0.25 s）")
+    parser.add_argument("--log-csv", metavar="CSV_PATH", help="记录高频诊断日志（内存缓冲、结束落盘，不影响实时性）")
     return parser
 
 
@@ -455,6 +631,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         knee_zero_urdf_deg=args.knee_zero_urdf_deg,
         roll_sign=float(args.roll_sign),
     )
+    period_s = args.period if args.period is not None else (2.0 if args.gait_mode == "ellipse" else 3.0)
     params = GaitParams(
         stand_x_m=args.stand_x_mm / 1000.0,
         stand_y_offset_m=args.stand_y_offset_mm / 1000.0,
@@ -462,8 +639,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         stride_x_m=args.stride_mm / 1000.0,
         stride_y_m=args.stride_y_mm / 1000.0,
         step_height_m=args.height_mm / 1000.0,
-        period_s=args.period,
+        period_s=period_s,
         swing_ratio=args.swing_ratio,
+        gait_mode=args.gait_mode,
         stance_profile=args.stance_profile,
     )
 
@@ -473,6 +651,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             geom=geom,
             rate_hz=args.rate,
             limit_margin_deg=args.margin_deg,
+            lookahead_steps=args.lookahead_steps,
         )
     except ValueError as err:
         print(f"步态规划校验失败：{err}", file=sys.stderr)
@@ -489,7 +668,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             w = plan.waypoints[idx]
             angles = assemble_six_axes(
                 args.motor_group,
-                (w.knee_deg, w.hip_pitch_deg, w.hip_roll_deg),
+                (w.cmd_knee_deg, w.cmd_hip_pitch_deg, w.cmd_hip_roll_deg),
                 hold_other,
             )
             speeds = assemble_six_axes(
@@ -511,7 +690,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
 
     link = UsbCdcPort(device)
-    reader = UsbFeedbackReader(link.fd)
+    logger: Optional[GaitDiagnosticsLogger] = (
+        GaitDiagnosticsLogger(active_axes, other_axes) if args.log_csv else None
+    )
+    reader = UsbFeedbackReader(link.fd, on_block=logger.log_fb_block if logger else None)
     motion_started = False
     try:
         print(f"\n已打开 USB CDC: {device}，正在查询 QZ 检查六轴状态...", flush=True)
@@ -539,6 +721,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         w0 = plan.waypoints[0]
         motion_started = True
+        if logger is not None:
+            logger.set_stage("move_to_start")
         move_to_start_pose(
             link=link,
             reader=reader,
@@ -549,6 +733,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
 
         if args.stand_only:
+            if logger is not None:
+                logger.set_stage("stand_hold")
             print(f"[站立校验] 保持右后腿站立姿态 {args.stand_hold_s:.1f} s（可按 Ctrl+C 提前结束）...", flush=True)
             hold_end = time.monotonic() + args.stand_hold_s
             while time.monotonic() < hold_end:
@@ -566,6 +752,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
 
         t0 = time.monotonic()
+        if logger is not None:
+            logger.reset_origin("gait")
         last_telemetry = t0
         step_idx = 0
         hold_speed = args.init_speed
@@ -580,17 +768,26 @@ def main(argv: Optional[List[str]] = None) -> int:
                 reader.check_health(require_all_axes=True)
 
             w = plan.waypoints[step_idx % steps_per_cycle]
-            angles = assemble_six_axes(
-                args.motor_group,
-                (w.knee_deg, w.hip_pitch_deg, w.hip_roll_deg),
-                hold_other,
+            is_final_stop = total_steps is not None and (step_idx == total_steps - 1)
+            nominal_angles = (w.knee_deg, w.hip_pitch_deg, w.hip_roll_deg)
+            target_angles = nominal_angles if is_final_stop else (
+                w.cmd_knee_deg, w.cmd_hip_pitch_deg, w.cmd_hip_roll_deg
             )
-            speeds = assemble_six_axes(
-                args.motor_group,
-                (w.knee_vel_rad_s, w.hip_pitch_vel_rad_s, w.hip_roll_vel_rad_s),
-                (hold_speed, hold_speed, hold_speed),
-            )
+            active_speeds = (w.knee_vel_rad_s, w.hip_pitch_vel_rad_s, w.hip_roll_vel_rad_s)
+            angles = assemble_six_axes(args.motor_group, target_angles, hold_other)
+            speeds = assemble_six_axes(args.motor_group, active_speeds, (hold_speed, hold_speed, hold_speed))
+            tx_start = time.monotonic()
             send_six_axis_target(link, angles, speeds)
+            tx_end = time.monotonic()
+            if logger is not None:
+                logger.log_cmd(
+                    now=tx_end,
+                    write_us=(tx_end - tx_start) * 1e6,
+                    step_idx=step_idx,
+                    phase=w.phase,
+                    cmd_angles=nominal_angles,
+                    cmd_speeds=active_speeds,
+                )
             reader.poll(0.0)
             reader.check_health(require_all_axes=True)
 
@@ -621,12 +818,21 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 130
     finally:
         if motion_started:
+            prev_sigint = signal.signal(signal.SIGINT, signal.SIG_IGN)
             try:
-                write_all(link.fd, b"SZ")
+                # Leading '\n' safely resets any half-written command before SZ.
+                write_all(link.fd, b"\nSZ")
                 print("已发送 SZ，停止全部轨迹并保持当前位置。", flush=True)
             except (OSError, TimeoutError) as err:
                 print(f"发送 SZ 失败：{err}；请立即检查硬件急停状态！", file=sys.stderr)
+            finally:
+                signal.signal(signal.SIGINT, prev_sigint)
         link.close()
+        if logger is not None and args.log_csv:
+            try:
+                logger.save_and_print_summary(args.log_csv)
+            except OSError as err:
+                print(f"保存诊断日志失败：{err}", file=sys.stderr)
 
 
 if __name__ == "__main__":

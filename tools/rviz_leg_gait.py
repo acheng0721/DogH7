@@ -235,7 +235,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         description="在 ROS 2 RViz2 中加载 URDF 模型并实时播放右后腿摆线步态"
     )
     parser.add_argument("--urdf", default=DEFAULT_URDF_PATH, help=f"URDF 文件路径（默认 {DEFAULT_URDF_PATH}）")
-    parser.add_argument("--period", type=float, default=3.0, help="单个步态周期秒数（默认 3.0 s）")
+    parser.add_argument("--gait-mode", choices=("ellipse", "cycloid"), default="ellipse", help="步态轨迹模式：ellipse（默认，连续无停顿）或 cycloid")
+    parser.add_argument("--period", type=float, default=None, help="单个步态周期秒数（ellipse 默认 2.0 s，cycloid 默认 3.0 s）")
     parser.add_argument("--stride-mm", type=float, default=80.0, help="前后步长 mm（默认 80 mm）")
     parser.add_argument("--height-mm", type=float, default=40.0, help="摆动相抬腿高度 mm（默认 40 mm）")
     parser.add_argument("--stand-x-mm", type=float, default=0.0, help="站立中心 X 坐标 mm（默认 0 mm）")
@@ -243,7 +244,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--stride-y-mm", type=float, default=0.0, help="左右侧向步长 mm（默认 0 mm）")
     parser.add_argument("--stand-y-offset-mm", type=float, default=0.0, help="侧向偏移 mm（默认 0 mm）")
     parser.add_argument("--swing-ratio", type=float, default=0.5, help="摆动相占空比（默认 0.5）")
-    parser.add_argument("--stance-profile", choices=("linear", "smooth"), default="linear", help="支撑相曲线（默认 linear）")
+    parser.add_argument("--stance-profile", choices=("linear", "smooth"), default="smooth", help="支撑相曲线（默认 smooth）")
     parser.add_argument("--rate", type=float, default=50.0, help="发布频率 Hz（默认 50 Hz）")
     parser.add_argument("--speed-scale", type=float, default=1.0, help="仅影响 RViz 播放快慢的倍率（默认 1.0）")
     parser.add_argument("--knee-zero-urdf-deg", type=float, default=60.0, help="实机膝关节 0° 对应 URDF 右后3_joint 角度（默认 +60°）")
@@ -473,6 +474,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         knee_zero_urdf_deg=args.knee_zero_urdf_deg,
         roll_sign=float(args.roll_sign),
     )
+    period_s = args.period if args.period is not None else (2.0 if args.gait_mode == "ellipse" else 3.0)
     params = GaitParams(
         stand_x_m=args.stand_x_mm / 1000.0,
         stand_y_offset_m=args.stand_y_offset_mm / 1000.0,
@@ -480,8 +482,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         stride_x_m=args.stride_mm / 1000.0,
         stride_y_m=args.stride_y_mm / 1000.0,
         step_height_m=args.height_mm / 1000.0,
-        period_s=args.period,
+        period_s=period_s,
         swing_ratio=args.swing_ratio,
+        gait_mode=args.gait_mode,
         stance_profile=args.stance_profile,
     )
 

@@ -71,16 +71,17 @@ class RightRearLegGeometry:
 
 @dataclass(frozen=True)
 class GaitParams:
-    """Single-leg cycloid gait parameters in the right-rear leg frame (meters, seconds)."""
+    """Single-leg gait parameters in the right-rear leg frame (meters, seconds)."""
     stand_x_m: float = 0.0
     stand_y_offset_m: float = 0.0  # Offset relative to nominal hip_lateral_offset_m
     stand_z_m: float = -0.250
     stride_x_m: float = 0.080
     stride_y_m: float = 0.0
     step_height_m: float = 0.040
-    period_s: float = 3.0
+    period_s: float = 2.0
     swing_ratio: float = 0.5
-    stance_profile: str = "linear"  # "linear" (constant ground speed) or "smooth" (cycloid)
+    gait_mode: str = "ellipse"      # "ellipse" (continuous C-inf flow, no pauses) or "cycloid" (flat stance)
+    stance_profile: str = "smooth"  # Used in "cycloid" mode: "smooth" or "linear"
 
 
 @dataclass(frozen=True)
@@ -94,6 +95,9 @@ class GaitWaypoint:
     knee_deg: float
     hip_pitch_deg: float
     hip_roll_deg: float
+    cmd_knee_deg: float
+    cmd_hip_pitch_deg: float
+    cmd_hip_roll_deg: float
     knee_vel_rad_s: float
     hip_pitch_vel_rad_s: float
     hip_roll_vel_rad_s: float
@@ -202,22 +206,37 @@ def sample_cycloid_foot(
 ) -> Tuple[float, float, float]:
     """Sample foot position (x, y, z) [m] at normalized phase in [0, 1).
 
-    Phase convention (starts and ends at neutral mid-stance so startup and finish are seamless):
-      - [0, stance_half):                 rear half of stance (center -> rear)
-      - [stance_half, stance_half+swing): swing phase (rear -> front with cycloid lift)
-      - [stance_half+swing, 1):           front half of stance (front -> center)
+    Supports two gait modes, both starting and ending at neutral mid-stance (stand_x, nominal_y, stand_z):
+      - "ellipse": C-infinity continuous elliptical stride with zero stops anywhere in the cycle:
+            x(p) = stand_x - 0.5 * stride_x * sin(2*pi*p)
+            y(p) = y_center - 0.5 * stride_y * sin(2*pi*p)
+            z(p) = stand_z + 0.5 * step_height * (1 - cos(2*pi*p))
+      - "cycloid": flat-bottom stance + cycloid swing arch:
+            [0, stance_half):                 rear half of stance (center -> rear)
+            [stance_half, stance_half+swing): swing phase (rear -> front with cycloid lift)
+            [stance_half+swing, 1):           front half of stance (front -> center)
     """
+    if params.gait_mode not in ("ellipse", "cycloid"):
+        raise ValueError("gait_mode 仅支持 'ellipse' 或 'cycloid'")
+
+    p = phase % 1.0
+    y_center = geom.hip_lateral_offset_m + params.stand_y_offset_m
+
+    if params.gait_mode == "ellipse":
+        theta = 2.0 * math.pi * p
+        x = params.stand_x_m - 0.5 * params.stride_x_m * math.sin(theta)
+        y = y_center - 0.5 * params.stride_y_m * math.sin(theta)
+        z = params.stand_z_m + 0.5 * params.step_height_m * (1.0 - math.cos(theta))
+        return (x, y, z)
+
     if not (0.1 <= params.swing_ratio <= 0.9):
         raise ValueError("swing_ratio 必须在 [0.1, 0.9] 范围内")
     if params.stance_profile not in ("linear", "smooth"):
         raise ValueError("stance_profile 仅支持 'linear' 或 'smooth'")
 
-    p = phase % 1.0
     stance_ratio = 1.0 - params.swing_ratio
     stance_half = 0.5 * stance_ratio
     swing_end = stance_half + params.swing_ratio
-
-    y_center = geom.hip_lateral_offset_m + params.stand_y_offset_m
 
     if p < stance_half:
         u_stance = 0.5 + 0.5 * (p / stance_half)
@@ -241,15 +260,19 @@ def sample_cycloid_foot(
     return (x, y, z)
 
 
+sample_gait_foot = sample_cycloid_foot
+
+
 def build_gait_plan(
     params: GaitParams,
     geom: RightRearLegGeometry = RightRearLegGeometry(),
     rate_hz: float = 50.0,
     limit_margin_deg: float = 2.0,
-    velocity_gain: float = 1.05,
-    min_cmd_speed_rad_s: float = 0.05,
+    velocity_gain: float = 1.0,
+    min_cmd_speed_rad_s: float = 0.005,
     max_speed_scale: float = 0.95,
     enforce_urdf_knee_limits: bool = True,
+    lookahead_steps: int = 2,
 ) -> GaitPlan:
     """Pre-compute and validate an entire periodic gait cycle against all DogH7 limits."""
     if not (math.isfinite(params.period_s) and params.period_s > 0.0):
@@ -260,10 +283,12 @@ def build_gait_plan(
         raise ValueError("limit_margin_deg 必须在 [0, 20) 度范围内")
     if not (1.0 <= velocity_gain <= 2.0):
         raise ValueError("velocity_gain 必须在 [1.0, 2.0] 范围内")
-    if not (0.01 <= min_cmd_speed_rad_s <= 0.5):
-        raise ValueError("min_cmd_speed_rad_s 必须在 [0.01, 0.5] rad/s 范围内")
+    if not (0.001 <= min_cmd_speed_rad_s <= 0.5):
+        raise ValueError("min_cmd_speed_rad_s 必须在 [0.001, 0.5] rad/s 范围内")
     if not (0.1 <= max_speed_scale <= 1.0):
         raise ValueError("max_speed_scale 必须在 [0.1, 1.0] 范围内")
+    if not (0 <= lookahead_steps <= 10):
+        raise ValueError("lookahead_steps 必须在 [0, 10] 范围内")
 
     steps = max(4, int(round(params.period_s * rate_hz)))
     dt = params.period_s / steps
@@ -304,11 +329,13 @@ def build_gait_plan(
     max_vels = [0.0, 0.0, 0.0]
 
     for i in range(steps):
-        prev_j = samples_joints[(i - 1) % steps]
         curr_j = samples_joints[i]
+        next_j = samples_joints[(i + 1) % steps]
         vels: List[float] = []
+        cmd_targets: List[float] = []
         for axis_idx in range(3):
-            raw_vel = abs(math.radians(curr_j[axis_idx] - prev_j[axis_idx])) / dt
+            dq_fwd = next_j[axis_idx] - curr_j[axis_idx]
+            raw_vel = abs(math.radians(dq_fwd)) / dt
             cmd_vel = max(min_cmd_speed_rad_s, raw_vel * velocity_gain)
             hard_limit = MOTOR_SPEED_LIMITS_RAD_S[axis_idx]
             safe_limit = hard_limit * max_speed_scale
@@ -323,6 +350,19 @@ def build_gait_plan(
             if cmd_vel > max_vels[axis_idx]:
                 max_vels[axis_idx] = cmd_vel
 
+            # Monotonic lookahead keeps MCU's 5 ms stepper from prematurely hitting
+            # the waypoint and zeroing MIT velocity feedforward between USB frames.
+            target_angle = next_j[axis_idx]
+            if lookahead_steps > 0 and abs(dq_fwd) > 1e-9:
+                for step_ahead in range(2, lookahead_steps + 2):
+                    q_prev = samples_joints[(i + step_ahead - 1) % steps][axis_idx]
+                    q_next = samples_joints[(i + step_ahead) % steps][axis_idx]
+                    if dq_fwd * (q_next - q_prev) > 0.0:
+                        target_angle = q_next
+                    else:
+                        break
+            cmd_targets.append(target_angle)
+
         x, y, z = samples_xyz[i]
         knee_deg, hip_pitch_deg, hip_roll_deg = curr_j
         waypoints.append(
@@ -335,6 +375,9 @@ def build_gait_plan(
                 knee_deg=knee_deg,
                 hip_pitch_deg=hip_pitch_deg,
                 hip_roll_deg=hip_roll_deg,
+                cmd_knee_deg=cmd_targets[0],
+                cmd_hip_pitch_deg=cmd_targets[1],
+                cmd_hip_roll_deg=cmd_targets[2],
                 knee_vel_rad_s=vels[0],
                 hip_pitch_vel_rad_s=vels[1],
                 hip_roll_vel_rad_s=vels[2],

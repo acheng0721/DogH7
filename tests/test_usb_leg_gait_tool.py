@@ -1,11 +1,15 @@
 """Verify right-rear leg kinematics, gait safety limits, and USB CDC streaming on a Linux PTY."""
+import csv
+import math
 import os
 from pathlib import Path
 import pty
 import re
 import select
+import signal
 import subprocess
 import sys
+import tempfile
 import time
 import tty
 import unittest
@@ -70,10 +74,14 @@ class LegKinematicsTest(unittest.TestCase):
                     self.assertAlmostEqual(r2, hip_r, places=7)
 
     def test_default_gait_plan_valid_and_within_dogh7_limits(self):
-        for stance_profile in ("linear", "smooth"):
-            params = GaitParams(stance_profile=stance_profile)
+        cases = (
+            (GaitParams(gait_mode="ellipse", period_s=2.0), 100),
+            (GaitParams(gait_mode="cycloid", stance_profile="linear", period_s=3.0), 150),
+            (GaitParams(gait_mode="cycloid", stance_profile="smooth", period_s=3.0), 150),
+        )
+        for params, expected_steps in cases:
             plan = build_gait_plan(params)
-            self.assertEqual(len(plan.waypoints), 150)
+            self.assertEqual(len(plan.waypoints), expected_steps)
 
             # Starts at neutral standing pose (stand_x, nominal_y, stand_z).
             w0 = plan.waypoints[0]
@@ -87,6 +95,11 @@ class LegKinematicsTest(unittest.TestCase):
                 ):
                     self.assertGreaterEqual(val, low + 2.0)
                     self.assertLessEqual(val, high - 2.0)
+                for val, (low, high) in zip(
+                    (w.cmd_knee_deg, w.cmd_hip_pitch_deg, w.cmd_hip_roll_deg), MOTOR_POSITION_LIMITS_DEG
+                ):
+                    self.assertGreaterEqual(val, low + 2.0)
+                    self.assertLessEqual(val, high - 2.0)
                 for vel, limit in zip(
                     (w.knee_vel_rad_s, w.hip_pitch_vel_rad_s, w.hip_roll_vel_rad_s),
                     MOTOR_SPEED_LIMITS_RAD_S,
@@ -94,10 +107,48 @@ class LegKinematicsTest(unittest.TestCase):
                     self.assertGreater(vel, 0.0)
                     self.assertLessEqual(vel, limit)
                 cmd = format_six_axis_command(
-                    (w.knee_deg, w.hip_pitch_deg, w.hip_roll_deg, 10.0, 20.0, -5.0),
+                    (w.cmd_knee_deg, w.cmd_hip_pitch_deg, w.cmd_hip_roll_deg, 10.0, 20.0, -5.0),
                     (w.knee_vel_rad_s, w.hip_pitch_vel_rad_s, w.hip_roll_vel_rad_s, 0.25, 0.25, 0.25),
                 )
                 self.assertEqual(validate(cmd), cmd)
+
+    def test_ellipse_gait_never_pauses_and_zero_mcu_drops(self):
+        plan = build_gait_plan(GaitParams(gait_mode="ellipse", period_s=2.0))
+        wps = plan.waypoints
+        n = len(wps)
+        # Foot speed stays strictly positive everywhere around the ellipse (no pauses).
+        for i in range(n):
+            nxt = wps[(i + 1) % n]
+            v_foot = math.hypot(nxt.x_m - wps[i].x_m, nxt.z_m - wps[i].z_m) / plan.dt_s
+            self.assertGreater(v_foot, 0.05)
+
+        dt_mcu = 0.005
+        ticks_per_cmd = int(round(plan.dt_s / dt_mcu))
+        total_ticks = int(round(plan.params.period_s * 3.0 / dt_mcu))
+        for field_cur, field_tgt, field_vel in (
+            ("knee_deg", "cmd_knee_deg", "knee_vel_rad_s"),
+            ("hip_pitch_deg", "cmd_hip_pitch_deg", "hip_pitch_vel_rad_s"),
+        ):
+            q_ref = math.radians(getattr(wps[0], field_cur))
+            tgt = math.radians(getattr(wps[0], field_tgt))
+            spd = getattr(wps[0], field_vel)
+            zero_drops = 0
+            for tick in range(total_ticks):
+                if tick % ticks_per_cmd == 0:
+                    w = wps[(tick // ticks_per_cmd) % n]
+                    tgt = math.radians(getattr(w, field_tgt))
+                    spd = getattr(w, field_vel)
+                err = tgt - q_ref
+                max_step = spd * dt_mcu
+                if err > max_step:
+                    q_ref += max_step
+                elif err < -max_step:
+                    q_ref -= max_step
+                else:
+                    q_ref = tgt
+                    if spd > 0.06:
+                        zero_drops += 1
+            self.assertEqual(zero_drops, 0)
 
     def test_rejects_overspeed_and_unreachable_gait(self):
         with self.assertRaises(ValueError):
@@ -108,13 +159,22 @@ class LegKinematicsTest(unittest.TestCase):
             build_gait_plan(GaitParams(stand_x_m=0.18, stand_z_m=-0.22))
 
     def test_cycloid_continuity_and_swing_peak(self):
-        params = GaitParams(stride_x_m=0.08, step_height_m=0.04, stand_z_m=-0.25, swing_ratio=0.5)
+        params = GaitParams(gait_mode="cycloid", stride_x_m=0.08, step_height_m=0.04, stand_z_m=-0.25, swing_ratio=0.5)
         x_apex, _, z_apex = sample_cycloid_foot(0.50, params)
         self.assertAlmostEqual(x_apex, 0.0, places=6)
         self.assertAlmostEqual(z_apex, -0.21, places=6)
         x_lo, _, z_lo = sample_cycloid_foot(0.25, params)
         self.assertAlmostEqual(x_lo, -0.04, places=6)
         self.assertAlmostEqual(z_lo, -0.25, places=6)
+
+        # Ellipse mode starts at neutral mid-stance (0, z0), sweeps rear at 0.25, apex at 0.50, front at 0.75.
+        e_params = GaitParams(gait_mode="ellipse", stride_x_m=0.08, step_height_m=0.04, stand_z_m=-0.25)
+        self.assertAlmostEqual(sample_cycloid_foot(0.0, e_params)[0], 0.0, places=6)
+        self.assertAlmostEqual(sample_cycloid_foot(0.0, e_params)[2], -0.25, places=6)
+        self.assertAlmostEqual(sample_cycloid_foot(0.25, e_params)[0], -0.04, places=6)
+        self.assertAlmostEqual(sample_cycloid_foot(0.25, e_params)[2], -0.23, places=6)
+        self.assertAlmostEqual(sample_cycloid_foot(0.50, e_params)[0], 0.0, places=6)
+        self.assertAlmostEqual(sample_cycloid_foot(0.50, e_params)[2], -0.21, places=6)
 
 
 class UsbLegGaitToolTest(unittest.TestCase):
@@ -139,7 +199,7 @@ class UsbLegGaitToolTest(unittest.TestCase):
             self.assertIn("DogH7 右后腿单腿步态规划摘要", result.stdout)
             self.assertIn("Dry-Run 示例 USB 指令", result.stdout)
 
-    def _run_pty_cycle(self, motor_group):
+    def _run_pty_cycle(self, motor_group, extra_args=()):
         master, slave = pty.openpty()
         tty.setraw(slave)
         port = os.ttyname(slave)
@@ -154,6 +214,7 @@ class UsbLegGaitToolTest(unittest.TestCase):
             "--cycles", "1",
             "--init-speed", "0.5",
             "--telemetry-interval", "0.2",
+            *extra_args,
         ]
         process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         captured = bytearray()
@@ -169,7 +230,7 @@ class UsbLegGaitToolTest(unittest.TestCase):
                     rx_buf += chunk.decode("ascii", errors="replace")
                     while "Z" in rx_buf:
                         frame, _, rx_buf = rx_buf.partition("Z")
-                        full = frame + "Z"
+                        full = frame.lstrip("\r\n") + "Z"
                         if full in ("QZ", "SZ"):
                             os.write(master, self._format_fb_block(current_angles))
                         else:
@@ -208,6 +269,79 @@ class UsbLegGaitToolTest(unittest.TestCase):
         b_vals = [v[1] for v in cmds[1:]]
         self.assertGreater(max(a_vals) - min(a_vals), 5.0)
         self.assertGreater(max(b_vals) - min(b_vals), 5.0)
+
+    def test_pty_log_csv_records_cmd_and_fb_rows(self):
+        with tempfile.TemporaryDirectory(prefix="dogh7_csv_test_") as tmpdir:
+            csv_path = os.path.join(tmpdir, "gait_diag.csv")
+            self._run_pty_cycle("abc", extra_args=("--log-csv", csv_path))
+            self.assertTrue(os.path.isfile(csv_path))
+            with open(csv_path, encoding="utf-8") as f:
+                rows = list(csv.DictReader(f))
+            cmds = [r for r in rows if r["event"] == "CMD" and r["stage"] == "gait"]
+            fbs = [r for r in rows if r["event"] == "FB" and r["stage"] == "gait"]
+            self.assertGreaterEqual(len(cmds), 20)
+            self.assertGreaterEqual(len(fbs), 15)
+            self.assertTrue(any(r["tx_dt_ms"] != "" for r in cmds))
+            self.assertTrue(all(r["act_k_deg"] != "" and r["tq_k_nm"] != "" for r in fbs))
+
+    def test_pty_continuous_stops_cleanly_on_sigint(self):
+        master, slave = pty.openpty()
+        tty.setraw(slave)
+        port = os.ttyname(slave)
+        process = subprocess.Popen(
+            [
+                sys.executable, "-B", str(ROOT / "tools/usb_leg_gait.py"),
+                "--device", port,
+                "--stride-mm", "30",
+                "--height-mm", "15",
+                "--period", "1.0",
+                "--rate", "20",
+                "--init-speed", "0.5",
+                "--telemetry-interval", "0.5",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        captured = bytearray()
+        rx_buf = ""
+        current_angles = [49.74, 42.75, 0.0, 0.0, 0.0, 0.0]
+        pos_cmd_count = 0
+        sigint_sent = False
+        deadline = time.monotonic() + 8.0
+        try:
+            while time.monotonic() < deadline:
+                if select.select([master], [], [], 0.02)[0]:
+                    chunk = os.read(master, 4096)
+                    captured.extend(chunk)
+                    rx_buf += chunk.decode("ascii", errors="replace")
+                    while "Z" in rx_buf:
+                        frame, _, rx_buf = rx_buf.partition("Z")
+                        full = frame.lstrip("\r\n") + "Z"
+                        if full in ("QZ", "SZ"):
+                            os.write(master, self._format_fb_block(current_angles))
+                        else:
+                            m = POS_CMD_RE.fullmatch(full)
+                            self.assertIsNotNone(m, f"Unexpected frame: {full}")
+                            current_angles = [float(m.group(k)) for k in range(1, 13, 2)]
+                            pos_cmd_count += 1
+                            os.write(master, self._format_fb_block(current_angles))
+                            if pos_cmd_count >= 10 and not sigint_sent:
+                                process.send_signal(signal.SIGINT)
+                                sigint_sent = True
+                if process.poll() is not None:
+                    while select.select([master], [], [], 0.02)[0]:
+                        captured.extend(os.read(master, 4096))
+                    break
+            stdout, stderr = process.communicate(timeout=2)
+            self.assertTrue(sigint_sent)
+            self.assertEqual(process.returncode, 130, stderr.decode() + stdout.decode())
+            self.assertTrue(captured.endswith(b"\nSZ"))
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
+            os.close(slave)
+            os.close(master)
 
     def test_pty_end_to_end_single_cycle_def_holds_abc(self):
         cmds = self._run_pty_cycle("def")
