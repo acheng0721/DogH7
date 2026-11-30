@@ -1,0 +1,637 @@
+#!/usr/bin/env python3
+"""Stream single-leg (right-rear, A/B/C or D/E/F) cycloid gait commands to DogH7 over USB CDC.
+
+Python standard library only for all kinematics, planning, and USB control.
+Optional --plot uses matplotlib if installed.
+
+Safety design:
+  1. Pre-computes and validates the entire gait cycle against DogH7 software angle limits,
+     velocity limits, and URDF knee limits before sending any motor command.
+  2. Queries QZ at startup, checks that 6-motor firmware is running and all six motors
+     report fresh, enabled, fault-free feedback.
+  3. Holds the non-stepping leg (D/E/F when --motor-group abc, or A/B/C when --motor-group def)
+     at its initial measured angles (or --hold-other).
+  4. Moves gently at --init-speed to the neutral standing pose (phase=0) and waits for
+     arrival before beginning cyclic stepping.
+  5. Continuously monitors USB feedback for ERR lines, faults, or stale data, and always
+     sends SZ on exit, error, or Ctrl+C.
+"""
+import argparse
+from dataclasses import dataclass
+import glob
+import math
+import os
+import re
+import select
+import sys
+import time
+from typing import Dict, List, Optional, Tuple
+
+from leg_kinematics import (
+    GaitParams,
+    GaitPlan,
+    RightRearLegGeometry,
+    build_gait_plan,
+    format_six_axis_command,
+)
+from usb_cdc import UsbCdcPort
+from usb_motor import AXES, POSITION_LIMITS, validate, write_all
+
+
+FEEDBACK_OK_RE = re.compile(
+    r"^\[(?P<ms>\d+)\s+ms\]\s+(?P<axis>[A-F])\(id=(?P<id>[1-6])\)\s+"
+    r"angle=(?P<angle>[+-]?\d+(?:\.\d+)?)\s+deg\s+\|\s+"
+    r"speed=(?P<speed>[+-]?\d+(?:\.\d+)?)\s+rad/s\s+\|\s+"
+    r"torque_motor=(?P<torque>[+-]?\d+(?:\.\d+)?)\s+Nm\s+\|\s+"
+    r"temp=(?P<temp>[+-]?\d+)\s+C\s+\|\s+"
+    r"enabled=(?P<enabled>ON|OFF)\s+\|\s+"
+    r"status=(?P<status>0x[0-9A-Fa-f]+)\s+\|\s+"
+    r"faults=(?P<faults>\S+)\s+\|\s+"
+    r"age=(?P<age>\d+)\s+ms$"
+)
+FEEDBACK_BAD_RE = re.compile(
+    r"^\[(?P<ms>\d+)\s+ms\]\s+(?P<axis>[A-F])\(id=(?P<id>[1-6])\)\s+(?P<state>NO_DATA|STALE.*)$"
+)
+
+
+@dataclass
+class AxisFeedback:
+    axis: str
+    mcu_ms: int
+    ok: bool
+    angle_deg: float = 0.0
+    speed_rad_s: float = 0.0
+    torque_nm: float = 0.0
+    temp_c: int = 0
+    enabled: bool = False
+    faults: str = "UNKNOWN"
+    age_ms: int = 0
+    raw_state: str = ""
+    host_time: float = 0.0
+
+
+def parse_feedback_line(line: str, now: float) -> Optional[AxisFeedback]:
+    match = FEEDBACK_OK_RE.match(line)
+    if match:
+        return AxisFeedback(
+            axis=match.group("axis"),
+            mcu_ms=int(match.group("ms")),
+            ok=True,
+            angle_deg=float(match.group("angle")),
+            speed_rad_s=float(match.group("speed")),
+            torque_nm=float(match.group("torque")),
+            temp_c=int(match.group("temp")),
+            enabled=(match.group("enabled") == "ON"),
+            faults=match.group("faults"),
+            age_ms=int(match.group("age")),
+            host_time=now,
+        )
+    bad = FEEDBACK_BAD_RE.match(line)
+    if bad:
+        return AxisFeedback(
+            axis=bad.group("axis"),
+            mcu_ms=int(bad.group("ms")),
+            ok=False,
+            raw_state=bad.group("state"),
+            host_time=now,
+        )
+    return None
+
+
+def parse_hold_triplet(text: str, other_axes: Tuple[str, str, str]) -> Tuple[float, float, float]:
+    parts = [p.strip() for p in text.split(",")]
+    if len(parts) != 3:
+        raise ValueError(f"保持角度需要三个逗号分隔的数值（对应 {''.join(other_axes)}），例如 0,0,0")
+    values = tuple(float(p) for p in parts)
+    if not all(math.isfinite(v) for v in values):
+        raise ValueError("保持角度必须为有限数值")
+    for axis, val, (low, high) in zip(other_axes, values, POSITION_LIMITS[:3]):
+        if not (low <= val <= high):
+            raise ValueError(f"保持角度中 {axis}={val:.2f}° 超出固件限位 [{low}, {high}]°")
+    return values  # type: ignore[return-value]
+
+
+def clamp(value: float, low: float, high: float) -> float:
+    return max(low, min(high, value))
+
+
+def assemble_six_axes(
+    motor_group: str,
+    active_vals: Tuple[float, float, float],
+    other_vals: Tuple[float, float, float],
+) -> Tuple[float, float, float, float, float, float]:
+    if motor_group == "abc":
+        return (*active_vals, *other_vals)
+    return (*other_vals, *active_vals)
+
+
+class UsbFeedbackReader:
+    """Non-blocking line reader and safety checker for DogH7 USB CDC telemetry."""
+
+    def __init__(self, fd: int):
+        self.fd = fd
+        self.buffer = bytearray()
+        self.latest: Dict[str, AxisFeedback] = {}
+        self.last_rx_time: float = 0.0
+
+    def poll(self, timeout_s: float) -> List[str]:
+        lines: List[str] = []
+        ready = select.select([self.fd], [], [], max(0.0, timeout_s))[0]
+        if not ready:
+            return lines
+        try:
+            chunk = os.read(self.fd, 4096)
+        except BlockingIOError:
+            return lines
+        if not chunk:
+            raise OSError("USB 连接已断开")
+        now = time.monotonic()
+        self.last_rx_time = now
+        self.buffer.extend(chunk)
+        while b"\n" in self.buffer:
+            raw_line, _, self.buffer = self.buffer.partition(b"\n")
+            text = raw_line.decode("ascii", errors="replace").rstrip("\r")
+            lines.append(text)
+            if text == "MODE MOTOR1_CALIBRATION":
+                raise RuntimeError(
+                    "检测到当前烧录的是 Motor1Calibration 单电机标定固件；"
+                    "请先烧录 Debug 或 Release 六电机固件后再运行步态"
+                )
+            if text.startswith("ERR "):
+                raise RuntimeError(f"板端返回错误：{text}")
+            fb = parse_feedback_line(text, now)
+            if fb is not None:
+                self.latest[fb.axis] = fb
+        if len(self.buffer) > 8192:
+            raise RuntimeError("USB 接收缓冲异常（未收到有效换行帧），请确认已烧录六电机固件")
+        return lines
+
+    def check_health(self, require_all_axes: bool = True) -> None:
+        axes = AXES if require_all_axes else tuple(self.latest.keys())
+        for axis in axes:
+            fb = self.latest.get(axis)
+            if fb is None:
+                raise RuntimeError(f"未收到电机 {axis} 的反馈")
+            if not fb.ok:
+                raise RuntimeError(f"电机 {axis} 反馈异常：{fb.raw_state}")
+            if not fb.enabled:
+                raise RuntimeError(f"电机 {axis} 未使能 (enabled=OFF)")
+            if fb.faults != "NONE":
+                raise RuntimeError(f"电机 {axis} 存在故障：{fb.faults}")
+
+
+def drain_stale_usb_input(link: UsbCdcPort, settle_s: float = 0.16, quiet_exit_s: float = 0.02) -> int:
+    """Drain stale MCU TX bytes and wait past the 100 ms parser timeout for any open()-echoed bytes.
+
+    On Linux cdc_acm, bytes arriving during the brief window between os.open() and tcsetattr(raw)
+    can be echoed back to the STM32H7 if the TTY previously had ECHO enabled. Waiting settle_s
+    (> 100 ms MOTOR_USB_FRAME_TIMEOUT_MS) once stream traffic is seen ensures any echoed partial
+    frame expires and its ERR FRAME_TIMEOUT / ERR FORMAT reply is completely drained before QZ.
+    """
+    start = time.monotonic()
+    deadline = start + settle_s
+    drained = 0
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            break
+        wait = min(quiet_exit_s if drained == 0 else 0.02, remaining)
+        if not select.select([link.fd], [], [], wait)[0]:
+            if drained == 0:
+                break
+            continue
+        try:
+            chunk = os.read(link.fd, 4096)
+        except BlockingIOError:
+            continue
+        if not chunk:
+            raise OSError("USB 连接已断开")
+        drained += len(chunk)
+    return drained
+
+
+def query_initial_state(link: UsbCdcPort, reader: UsbFeedbackReader, timeout_s: float = 2.0) -> Dict[str, AxisFeedback]:
+    drain_stale_usb_input(link)
+    reader.buffer.clear()
+    reader.latest.clear()
+    write_all(link.fd, b"QZ")
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        reader.poll(min(0.05, deadline - time.monotonic()))
+        if len(reader.latest) == 6:
+            reader.check_health(require_all_axes=True)
+            return dict(reader.latest)
+    missing = [a for a in AXES if a not in reader.latest]
+    raise TimeoutError(
+        f"等待 QZ 六轴反馈超时（缺少：{','.join(missing)}）；请检查供电、CAN 总线及六电机固件"
+    )
+
+
+def send_six_axis_target(
+    link: UsbCdcPort,
+    angles_deg: Tuple[float, float, float, float, float, float],
+    speeds_rad_s: Tuple[float, float, float, float, float, float],
+) -> str:
+    cmd = format_six_axis_command(angles_deg, speeds_rad_s)
+    validate(cmd, single_axis=False)
+    write_all(link.fd, cmd.encode("ascii"))
+    return cmd
+
+
+def move_to_start_pose(
+    link: UsbCdcPort,
+    reader: UsbFeedbackReader,
+    motor_group: str,
+    target_active: Tuple[float, float, float],
+    hold_other: Tuple[float, float, float],
+    init_speed_rad_s: float,
+    tolerance_deg: float = 1.5,
+) -> None:
+    active_axes = ("A", "B", "C") if motor_group == "abc" else ("D", "E", "F")
+    angles = assemble_six_axes(motor_group, target_active, hold_other)
+    initial = reader.latest
+    max_delta_deg = max(
+        abs(angles[i] - initial[axis].angle_deg)
+        for i, axis in enumerate(AXES)
+    )
+    speeds = (init_speed_rad_s,) * 6
+    cmd = send_six_axis_target(link, angles, speeds)
+    est_time = math.radians(max_delta_deg) / init_speed_rad_s
+    timeout_s = max(2.0, est_time * 1.6 + 2.0)
+    print(
+        f"[起步] 缓慢移动到右后腿起始站立姿态 "
+        f"{active_axes[0]}={target_active[0]:.2f}° {active_axes[1]}={target_active[1]:.2f}° "
+        f"{active_axes[2]}={target_active[2]:.2f}° (速度 {init_speed_rad_s:.2f} rad/s, 预计 {est_time:.2f} s)",
+        flush=True,
+    )
+    print(f"[起步] 发送: {cmd}", flush=True)
+
+    deadline = time.monotonic() + timeout_s
+    last_print = 0.0
+    while time.monotonic() < deadline:
+        reader.poll(0.02)
+        reader.check_health(require_all_axes=True)
+        now = time.monotonic()
+        if reader.last_rx_time and (now - reader.last_rx_time) > 0.5:
+            raise TimeoutError("等待到位期间超过 0.5 s 未收到板端反馈")
+        errs = [
+            abs(reader.latest[axis].angle_deg - target_active[i])
+            for i, axis in enumerate(active_axes)
+        ]
+        if now - last_print >= 0.4:
+            print(
+                f"  当前: {active_axes[0]}={reader.latest[active_axes[0]].angle_deg:+6.2f}° (err {errs[0]:4.2f}°) | "
+                f"{active_axes[1]}={reader.latest[active_axes[1]].angle_deg:+6.2f}° (err {errs[1]:4.2f}°) | "
+                f"{active_axes[2]}={reader.latest[active_axes[2]].angle_deg:+6.2f}° (err {errs[2]:4.2f}°)",
+                flush=True,
+            )
+            last_print = now
+        if all(err <= tolerance_deg for err in errs):
+            print("[起步] 已到达右后腿起始站立姿态。", flush=True)
+            return
+    raise TimeoutError(
+        f"移动到起始姿态超时（允许误差 ±{tolerance_deg:.1f}°），"
+        f"当前 {active_axes[0]}={reader.latest[active_axes[0]].angle_deg:.2f}° "
+        f"{active_axes[1]}={reader.latest[active_axes[1]].angle_deg:.2f}° "
+        f"{active_axes[2]}={reader.latest[active_axes[2]].angle_deg:.2f}°"
+    )
+
+
+def print_plan_summary(plan: GaitPlan, motor_group: str) -> None:
+    p = plan.params
+    g = plan.geometry
+    w0 = plan.waypoints[0]
+    a_lbl, b_lbl, c_lbl = ("A", "B", "C") if motor_group == "abc" else ("D", "E", "F")
+    print(f"=== DogH7 右后腿单腿步态规划摘要（电机组 {a_lbl}/{b_lbl}/{c_lbl}）===")
+    print(
+        f"连杆参数 (URDF 右后): L1={g.thigh_length_m*1000:.1f} mm, L2={g.calf_length_m*1000:.1f} mm, "
+        f"alpha0={math.degrees(g.calf_zero_angle_rad):.2f}°, "
+        f"{a_lbl}=0 对应 URDF q3={g.knee_zero_urdf_deg:+.1f}°"
+    )
+    print(
+        f"步态参数: stand=({p.stand_x_m*1000:+.1f}, {(g.hip_lateral_offset_m+p.stand_y_offset_m)*1000:+.1f}, "
+        f"{p.stand_z_m*1000:+.1f}) mm | stride=({p.stride_x_m*1000:.1f}, {p.stride_y_m*1000:.1f}) mm | "
+        f"height={p.step_height_m*1000:.1f} mm | period={p.period_s:.2f} s | "
+        f"rate={plan.rate_hz:.1f} Hz ({len(plan.waypoints)} 点/周期, stance={p.stance_profile})"
+    )
+    print(
+        f"起始站立角 (phase=0): {a_lbl}={w0.knee_deg:.2f}°, {b_lbl}={w0.hip_pitch_deg:.2f}°, {c_lbl}={w0.hip_roll_deg:.2f}°"
+    )
+    print(
+        f"关节角度范围: {a_lbl}=[{plan.knee_range_deg[0]:.2f}°, {plan.knee_range_deg[1]:.2f}°] (限位 0~90°) | "
+        f"{b_lbl}=[{plan.hip_pitch_range_deg[0]:.2f}°, {plan.hip_pitch_range_deg[1]:.2f}°] (限位 0~90°) | "
+        f"{c_lbl}=[{plan.hip_roll_range_deg[0]:.2f}°, {plan.hip_roll_range_deg[1]:.2f}°] (限位 -35~35°)"
+    )
+    print(
+        f"关节指令速度峰值: v{a_lbl}={plan.max_vel_rad_s[0]:.3f} rad/s (限 1.0) | "
+        f"v{b_lbl}={plan.max_vel_rad_s[1]:.3f} rad/s (限 3.0) | "
+        f"v{c_lbl}={plan.max_vel_rad_s[2]:.3f} rad/s (限 3.0)"
+    )
+    print(
+        f"URDF 膝关节角度范围: [{plan.urdf_knee_range_deg[0]:+.2f}°, {plan.urdf_knee_range_deg[1]:+.2f}°] "
+        f"(URDF 限位 [{g.urdf_knee_min_deg:+.1f}°, {g.urdf_knee_max_deg:+.1f}°])"
+    )
+
+
+def save_plan_plot(plan: GaitPlan, out_path: str, motor_group: str) -> None:
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError as exc:
+        raise RuntimeError(f"使用 --plot 需要安装 matplotlib：{exc}") from exc
+
+    a_lbl, b_lbl, c_lbl = ("A", "B", "C") if motor_group == "abc" else ("D", "E", "F")
+    t = [w.index * plan.dt_s for w in plan.waypoints]
+    xs = [w.x_m * 1000.0 for w in plan.waypoints]
+    zs = [w.z_m * 1000.0 for w in plan.waypoints]
+    knee = [w.knee_deg for w in plan.waypoints]
+    hip_p = [w.hip_pitch_deg for w in plan.waypoints]
+    hip_r = [w.hip_roll_deg for w in plan.waypoints]
+    vk = [w.knee_vel_rad_s for w in plan.waypoints]
+    vp = [w.hip_pitch_vel_rad_s for w in plan.waypoints]
+
+    fig, axes = plt.subplots(1, 3, figsize=(14, 4.2))
+    axes[0].plot(xs + [xs[0]], zs + [zs[0]], "-o", markersize=2)
+    axes[0].scatter([xs[0]], [zs[0]], color="red", zorder=5, label="Start (phase=0)")
+    axes[0].set_title("Right-Rear Foot Trajectory (X-Z)")
+    axes[0].set_xlabel("X forward (mm)")
+    axes[0].set_ylabel("Z up (mm)")
+    axes[0].axis("equal")
+    axes[0].grid(True, alpha=0.4)
+    axes[0].legend()
+
+    axes[1].plot(t, knee, label=f"{a_lbl} (Knee, 0..90)")
+    axes[1].plot(t, hip_p, label=f"{b_lbl} (Hip pitch, 0..90)")
+    axes[1].plot(t, hip_r, label=f"{c_lbl} (Hip roll, -35..35)")
+    axes[1].axhline(0, color="gray", linestyle="--", linewidth=0.8)
+    axes[1].axhline(90, color="gray", linestyle="--", linewidth=0.8)
+    axes[1].set_title("Joint Angles (DogH7 Output Shaft)")
+    axes[1].set_xlabel("Time (s)")
+    axes[1].set_ylabel("Angle (deg)")
+    axes[1].grid(True, alpha=0.4)
+    axes[1].legend()
+
+    axes[2].plot(t, vk, label=f"v{a_lbl} cmd (limit 1.0)")
+    axes[2].plot(t, vp, label=f"v{b_lbl} cmd (limit 3.0)")
+    axes[2].axhline(1.0, color="red", linestyle="--", linewidth=0.9, label=f"{a_lbl} limit (1.0 rad/s)")
+    axes[2].set_title("Commanded Joint Speeds")
+    axes[2].set_xlabel("Time (s)")
+    axes[2].set_ylabel("Speed (rad/s)")
+    axes[2].grid(True, alpha=0.4)
+    axes[2].legend()
+
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=150)
+    plt.close(fig)
+    print(f"已保存步态轨迹预览图: {out_path}", flush=True)
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="DogH7 右后腿单腿摆线步态 USB CDC 实时控制器"
+    )
+    parser.add_argument("--device", help="USB CDC 设备，如 /dev/ttyACM0；默认自动匹配唯一端口")
+    parser.add_argument("--motor-group", choices=("abc", "def"), default="abc",
+                        help="右后腿所接电机组：abc（默认，A=膝/B=大腿/C=髋侧摆）或 def（D=膝/E=大腿/F=髋侧摆）")
+    parser.add_argument("--dry-run", action="store_true", help="仅规划并校验轨迹、打印示例指令，不连接硬件")
+    parser.add_argument("--plot", metavar="PNG_PATH", help="可选：保存足端轨迹和关节曲线图")
+    parser.add_argument("--stand-only", action="store_true", help="仅缓慢移动到起始站立姿态并保持，用于实机零位与方向核对")
+    parser.add_argument("--stand-hold-s", type=float, default=3.0, help="--stand-only 模式下保持秒数（默认 3.0 s）")
+    parser.add_argument("--cycles", type=int, default=3, help="步态循环次数；0 表示持续运行直到 Ctrl+C（默认 3）")
+    parser.add_argument("--period", type=float, default=3.0, help="单个步态周期秒数（默认 3.0 s）")
+    parser.add_argument("--stride-mm", type=float, default=80.0, help="前后步长 mm（默认 80 mm）")
+    parser.add_argument("--height-mm", type=float, default=40.0, help="摆动相抬腿高度 mm（默认 40 mm）")
+    parser.add_argument("--stand-x-mm", type=float, default=0.0, help="站立中心 X 坐标 mm，相对髋俯仰轴（默认 0 mm）")
+    parser.add_argument("--stand-z-mm", type=float, default=-250.0, help="站立足端 Z 高度 mm，相对髋轴向下为负（默认 -250 mm）")
+    parser.add_argument("--stride-y-mm", type=float, default=0.0, help="可选左右侧向步长 mm（默认 0 mm，保持侧摆=0°）")
+    parser.add_argument("--stand-y-offset-mm", type=float, default=0.0, help="可选侧向偏移 mm（默认 0 mm）")
+    parser.add_argument("--swing-ratio", type=float, default=0.5, help="摆动相占空比（默认 0.5）")
+    parser.add_argument("--stance-profile", choices=("linear", "smooth"), default="linear", help="支撑相速度曲线（默认 linear）")
+    parser.add_argument("--rate", type=float, default=50.0, help="USB 指令下发频率 Hz（默认 50 Hz）")
+    parser.add_argument("--init-speed", type=float, default=0.25, help="起步移动到站立姿态的速度 rad/s（默认 0.25）")
+    parser.add_argument("--hold-other", "--hold-def", dest="hold_other",
+                        help="手动指定另一条腿三轴保持角度（度），例如 0,0,0；默认自动读取 QZ 保持当前角")
+    parser.add_argument("--knee-zero-urdf-deg", type=float, default=60.0, help="实机膝关节 0° 对应的 URDF 右后3_joint 角度（默认 +60°）")
+    parser.add_argument("--roll-sign", type=int, choices=(-1, 1), default=1, help="侧摆轴相对 URDF 右后1_joint 的符号（默认 +1）")
+    parser.add_argument("--margin-deg", type=float, default=2.0, help="软件限位内缩安全余量（默认 2.0°）")
+    parser.add_argument("--telemetry-interval", type=float, default=0.25, help="运行期终端打印反馈间隔秒数（默认 0.25 s）")
+    return parser
+
+
+def resolve_device(device: Optional[str]) -> str:
+    if device is not None:
+        return device
+    devices = sorted(glob.glob("/dev/ttyACM*"))
+    if len(devices) != 1:
+        raise ValueError(f"未找到唯一 /dev/ttyACM* 设备（当前：{devices or '无'}），请使用 --device 指定")
+    return devices[0]
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+
+    if args.cycles < 0:
+        parser.error("--cycles 必须为非负整数（0 表示持续运行）")
+    if not (math.isfinite(args.init_speed) and 0.02 <= args.init_speed <= 0.8):
+        parser.error("--init-speed 必须在 [0.02, 0.8] rad/s 范围内")
+    if not (math.isfinite(args.stand_hold_s) and args.stand_hold_s >= 0.0):
+        parser.error("--stand-hold-s 必须为非负数")
+    if not (math.isfinite(args.telemetry_interval) and args.telemetry_interval > 0.0):
+        parser.error("--telemetry-interval 必须为正数")
+
+    active_axes = ("A", "B", "C") if args.motor_group == "abc" else ("D", "E", "F")
+    other_axes = ("D", "E", "F") if args.motor_group == "abc" else ("A", "B", "C")
+
+    explicit_hold_other: Optional[Tuple[float, float, float]] = None
+    if args.hold_other is not None:
+        try:
+            explicit_hold_other = parse_hold_triplet(args.hold_other, other_axes)
+        except ValueError as err:
+            parser.error(str(err))
+
+    geom = RightRearLegGeometry(
+        knee_zero_urdf_deg=args.knee_zero_urdf_deg,
+        roll_sign=float(args.roll_sign),
+    )
+    params = GaitParams(
+        stand_x_m=args.stand_x_mm / 1000.0,
+        stand_y_offset_m=args.stand_y_offset_mm / 1000.0,
+        stand_z_m=args.stand_z_mm / 1000.0,
+        stride_x_m=args.stride_mm / 1000.0,
+        stride_y_m=args.stride_y_mm / 1000.0,
+        step_height_m=args.height_mm / 1000.0,
+        period_s=args.period,
+        swing_ratio=args.swing_ratio,
+        stance_profile=args.stance_profile,
+    )
+
+    try:
+        plan = build_gait_plan(
+            params=params,
+            geom=geom,
+            rate_hz=args.rate,
+            limit_margin_deg=args.margin_deg,
+        )
+    except ValueError as err:
+        print(f"步态规划校验失败：{err}", file=sys.stderr)
+        return 2
+
+    print_plan_summary(plan, args.motor_group)
+    if args.plot:
+        save_plan_plot(plan, args.plot, args.motor_group)
+
+    if args.dry_run:
+        hold_other = explicit_hold_other if explicit_hold_other is not None else (0.0, 0.0, 0.0)
+        print("\n=== Dry-Run 示例 USB 指令（未连接硬件）===")
+        for idx in (0, len(plan.waypoints) // 4, len(plan.waypoints) // 2, 3 * len(plan.waypoints) // 4):
+            w = plan.waypoints[idx]
+            angles = assemble_six_axes(
+                args.motor_group,
+                (w.knee_deg, w.hip_pitch_deg, w.hip_roll_deg),
+                hold_other,
+            )
+            speeds = assemble_six_axes(
+                args.motor_group,
+                (w.knee_vel_rad_s, w.hip_pitch_vel_rad_s, w.hip_roll_vel_rad_s),
+                (args.init_speed, args.init_speed, args.init_speed),
+            )
+            cmd = format_six_axis_command(angles, speeds)
+            validate(cmd, single_axis=False)
+            print(
+                f"  step={w.index:3d} phase={w.phase:.2f} foot=({w.x_m*1000:+6.1f},{w.z_m*1000:+6.1f})mm -> {cmd}"
+            )
+        return 0
+
+    try:
+        device = resolve_device(args.device)
+    except ValueError as err:
+        print(str(err), file=sys.stderr)
+        return 2
+
+    link = UsbCdcPort(device)
+    reader = UsbFeedbackReader(link.fd)
+    motion_started = False
+    try:
+        print(f"\n已打开 USB CDC: {device}，正在查询 QZ 检查六轴状态...", flush=True)
+        initial = query_initial_state(link, reader)
+        for axis in AXES:
+            fb = initial[axis]
+            print(
+                f"  初始 {axis}: angle={fb.angle_deg:+6.2f}° | torque={fb.torque_nm:+6.3f} Nm | "
+                f"temp={fb.temp_c} C | faults={fb.faults}",
+                flush=True,
+            )
+
+        if explicit_hold_other is not None:
+            hold_other = explicit_hold_other
+        else:
+            hold_other = tuple(
+                clamp(initial[axis].angle_deg, low, high)
+                for axis, (low, high) in zip(other_axes, POSITION_LIMITS[:3])
+            )  # type: ignore[assignment]
+        print(
+            f"另一条腿 {''.join(other_axes)} 保持角度: "
+            f"{other_axes[0]}={hold_other[0]:.2f}°, {other_axes[1]}={hold_other[1]:.2f}°, {other_axes[2]}={hold_other[2]:.2f}°",
+            flush=True,
+        )
+
+        w0 = plan.waypoints[0]
+        motion_started = True
+        move_to_start_pose(
+            link=link,
+            reader=reader,
+            motor_group=args.motor_group,
+            target_active=(w0.knee_deg, w0.hip_pitch_deg, w0.hip_roll_deg),
+            hold_other=hold_other,
+            init_speed_rad_s=args.init_speed,
+        )
+
+        if args.stand_only:
+            print(f"[站立校验] 保持右后腿站立姿态 {args.stand_hold_s:.1f} s（可按 Ctrl+C 提前结束）...", flush=True)
+            hold_end = time.monotonic() + args.stand_hold_s
+            while time.monotonic() < hold_end:
+                reader.poll(min(0.05, hold_end - time.monotonic()))
+                reader.check_health(require_all_axes=True)
+            print("[站立校验] 完成。", flush=True)
+            return 0
+
+        steps_per_cycle = len(plan.waypoints)
+        total_steps: Optional[int] = None if args.cycles == 0 else (args.cycles * steps_per_cycle + 1)
+        cycle_label = "持续（Ctrl+C 停止）" if args.cycles == 0 else f"{args.cycles} 周期"
+        print(
+            f"\n[步态运行] 开始右后腿（{''.join(active_axes)}）摆线步态：{cycle_label}，频率 {plan.rate_hz:.1f} Hz ...",
+            flush=True,
+        )
+
+        t0 = time.monotonic()
+        last_telemetry = t0
+        step_idx = 0
+        hold_speed = args.init_speed
+
+        while total_steps is None or step_idx < total_steps:
+            target_time = t0 + step_idx * plan.dt_s
+            while True:
+                remaining = target_time - time.monotonic()
+                if remaining <= 0.0:
+                    break
+                reader.poll(min(0.01, remaining))
+                reader.check_health(require_all_axes=True)
+
+            w = plan.waypoints[step_idx % steps_per_cycle]
+            angles = assemble_six_axes(
+                args.motor_group,
+                (w.knee_deg, w.hip_pitch_deg, w.hip_roll_deg),
+                hold_other,
+            )
+            speeds = assemble_six_axes(
+                args.motor_group,
+                (w.knee_vel_rad_s, w.hip_pitch_vel_rad_s, w.hip_roll_vel_rad_s),
+                (hold_speed, hold_speed, hold_speed),
+            )
+            send_six_axis_target(link, angles, speeds)
+            reader.poll(0.0)
+            reader.check_health(require_all_axes=True)
+
+            now = time.monotonic()
+            if reader.last_rx_time and (now - reader.last_rx_time) > 0.5:
+                raise TimeoutError("步态运行中超过 0.5 s 未收到板端反馈")
+
+            if now - last_telemetry >= args.telemetry_interval:
+                fb0 = reader.latest[active_axes[0]]
+                fb1 = reader.latest[active_axes[1]]
+                fb2 = reader.latest[active_axes[2]]
+                cycle_num = step_idx // steps_per_cycle + 1
+                print(
+                    f"  [cyc {cycle_num} p={w.phase:.2f}] "
+                    f"{active_axes[0]}:{w.knee_deg:5.1f}->{fb0.angle_deg:5.1f}°({fb0.torque_nm:+.2f}Nm) | "
+                    f"{active_axes[1]}:{w.hip_pitch_deg:5.1f}->{fb1.angle_deg:5.1f}°({fb1.torque_nm:+.2f}Nm) | "
+                    f"{active_axes[2]}:{w.hip_roll_deg:+5.1f}->{fb2.angle_deg:+5.1f}°",
+                    flush=True,
+                )
+                last_telemetry = now
+
+            step_idx += 1
+
+        print("[步态运行] 已完成预定周期，回到中性站立姿态。", flush=True)
+        return 0
+    except KeyboardInterrupt:
+        print("\n收到 Ctrl+C，正在安全停止电机...", file=sys.stderr)
+        return 130
+    finally:
+        if motion_started:
+            try:
+                write_all(link.fd, b"SZ")
+                print("已发送 SZ，停止全部轨迹并保持当前位置。", flush=True)
+            except (OSError, TimeoutError) as err:
+                print(f"发送 SZ 失败：{err}；请立即检查硬件急停状态！", file=sys.stderr)
+        link.close()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        print(f"运行中止：{exc}", file=sys.stderr)
+        sys.exit(1)

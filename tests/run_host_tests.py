@@ -141,3 +141,4 @@ with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
 subprocess.run([sys.executable, "-B", str(ROOT / "tests/test_usb_motor_tool.py")], check=True)
 subprocess.run([sys.executable, "-B", str(ROOT / "tests/test_motor1_torque_tool.py")], check=True)
 subprocess.run([sys.executable, "-B", str(ROOT / "tests/test_motor1_control_tool.py")], check=True)
+subprocess.run([sys.executable, "-B", str(ROOT / "tests/test_usb_leg_gait_tool.py")], check=True)

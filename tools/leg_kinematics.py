@@ -1,0 +1,372 @@
+#!/usr/bin/env python3
+"""Right-rear leg kinematics and cycloid gait planner for DogH7.
+
+Pure Python standard library module. Geometry constants are extracted directly
+from the robot URDF (Z-up, X-forward):
+
+  - 右后1_joint (hip roll,  motor C/F): origin [-0.228, -0.115, 0.000] m, axis [-1, 0, 0]
+  - 右后2_joint (hip pitch, motor B/E): origin [-0.274, -0.0614, 0.000] m, axis [0, -1, 0]
+  - 右后3_joint (knee,      motor A/D): origin [-0.274, -0.16175, -0.180] m, axis [0, -1, 0]
+  - jiaoyh foot sphere center at URDF zero: [-0.10765, -0.17451, -0.21375] m (radius ~15.4 mm)
+
+DogH7 hardware coordinate mapping for the right-rear leg (default motors A/B/C, or D/E/F):
+  - B/E (hip pitch, 0..90 deg):
+      0 deg   -> thigh vertical straight down (-Z), same as URDF q2 = 0 deg.
+      > 0 deg -> thigh swings backward (knee toward -X): q2_urdf = -angle.
+  - A/D (knee with 3:1 reducer, 0..90 deg):
+      0 deg   -> calf folded tight against thigh mechanical stop
+                 (URDF upper limit q3_urdf = +60 deg by default).
+      > 0 deg -> calf extends downward/opens up: q3_urdf = knee_zero_urdf_deg - angle.
+  - C/F (hip roll, -35..+35 deg):
+      0 deg   -> leg plane vertical (no abduction/adduction).
+      q1_urdf = roll_sign * angle (roll_sign = +1 -> positive angle swings leg outward to -Y).
+
+Foot coordinates (x, y, z) in this module use the right-rear leg frame:
+  - x: forward from hip pitch axis (右后2_joint X = -0.274 m), +X forward
+  - y: lateral from hip roll axis (右后1_joint Y = -0.115 m), +Y left;
+       nominal vertical-leg foot center sits at y = hip_lateral_offset_m (-0.05951 m)
+  - z: vertical from hip roll/pitch height (Z = 0.0 m), +Z up (foot is at z < 0)
+"""
+from dataclasses import dataclass
+import math
+from typing import List, Tuple
+
+
+MOTOR_POSITION_LIMITS_DEG: Tuple[Tuple[float, float], ...] = (
+    (0.0, 90.0),    # Knee:      A / id=1 or D / id=4 (3:1)
+    (0.0, 90.0),    # Hip pitch: B / id=2 or E / id=5 (1:1)
+    (-35.0, 35.0),  # Hip roll:  C / id=3 or F / id=6 (1:1)
+)
+MOTOR_SPEED_LIMITS_RAD_S: Tuple[float, float, float] = (
+    1.0,  # Knee (A / D)
+    3.0,  # Hip pitch (B / E)
+    3.0,  # Hip roll (C / F)
+)
+
+
+@dataclass(frozen=True)
+class RightRearLegGeometry:
+    """Exact kinematic dimensions for the right-rear leg extracted from robot.urdf."""
+    thigh_length_m: float = 0.180
+    calf_dx0_m: float = 0.16635
+    calf_dz0_m: float = -0.03375
+    hip_lateral_offset_m: float = -0.05951
+    hip2_x_in_base_m: float = -0.274
+    hip1_y_in_base_m: float = -0.115
+    foot_radius_m: float = 0.01538
+    knee_zero_urdf_deg: float = 60.0
+    roll_sign: float = 1.0
+    urdf_knee_min_deg: float = -50.0
+    urdf_knee_max_deg: float = 60.0
+
+    @property
+    def calf_length_m(self) -> float:
+        return math.hypot(self.calf_dx0_m, self.calf_dz0_m)
+
+    @property
+    def calf_zero_angle_rad(self) -> float:
+        """Angle of calf vector from -Z toward +X at URDF q3 = 0."""
+        return math.atan2(self.calf_dx0_m, -self.calf_dz0_m)
+
+
+@dataclass(frozen=True)
+class GaitParams:
+    """Single-leg cycloid gait parameters in the right-rear leg frame (meters, seconds)."""
+    stand_x_m: float = 0.0
+    stand_y_offset_m: float = 0.0  # Offset relative to nominal hip_lateral_offset_m
+    stand_z_m: float = -0.250
+    stride_x_m: float = 0.080
+    stride_y_m: float = 0.0
+    step_height_m: float = 0.040
+    period_s: float = 3.0
+    swing_ratio: float = 0.5
+    stance_profile: str = "linear"  # "linear" (constant ground speed) or "smooth" (cycloid)
+
+
+@dataclass(frozen=True)
+class GaitWaypoint:
+    """One discrete sample along the periodic gait trajectory."""
+    index: int
+    phase: float
+    x_m: float
+    y_m: float
+    z_m: float
+    knee_deg: float
+    hip_pitch_deg: float
+    hip_roll_deg: float
+    knee_vel_rad_s: float
+    hip_pitch_vel_rad_s: float
+    hip_roll_vel_rad_s: float
+
+
+@dataclass(frozen=True)
+class GaitPlan:
+    """Validated periodic gait plan ready for real-time streaming to DogH7."""
+    params: GaitParams
+    geometry: RightRearLegGeometry
+    rate_hz: float
+    dt_s: float
+    waypoints: Tuple[GaitWaypoint, ...]
+    knee_range_deg: Tuple[float, float]
+    hip_pitch_range_deg: Tuple[float, float]
+    hip_roll_range_deg: Tuple[float, float]
+    max_vel_rad_s: Tuple[float, float, float]
+    urdf_knee_range_deg: Tuple[float, float]
+
+
+def fk_right_rear(
+    knee_deg: float,
+    hip_pitch_deg: float,
+    hip_roll_deg: float,
+    geom: RightRearLegGeometry = RightRearLegGeometry(),
+) -> Tuple[float, float, float]:
+    """Forward kinematics: hardware output-shaft angles (knee, hip_pitch, hip_roll) [deg] -> foot (x, y, z) [m]."""
+    q1 = math.radians(geom.roll_sign * hip_roll_deg)
+    q2 = math.radians(-hip_pitch_deg)
+    q3 = math.radians(geom.knee_zero_urdf_deg - knee_deg)
+
+    l1 = geom.thigh_length_m
+    l2 = geom.calf_length_m
+    phi = q2 + q3 + geom.calf_zero_angle_rad
+
+    x_leg = l1 * math.sin(q2) + l2 * math.sin(phi)
+    z_leg = -l1 * math.cos(q2) - l2 * math.cos(phi)
+    y_leg = geom.hip_lateral_offset_m
+
+    # Rotate around hip1 axis (-X) by q1 -> Rx(-q1).
+    cos_q1 = math.cos(q1)
+    sin_q1 = math.sin(q1)
+    y = y_leg * cos_q1 + z_leg * sin_q1
+    z = -y_leg * sin_q1 + z_leg * cos_q1
+    return (x_leg, y, z)
+
+
+def ik_right_rear(
+    x_m: float,
+    y_m: float,
+    z_m: float,
+    geom: RightRearLegGeometry = RightRearLegGeometry(),
+) -> Tuple[float, float, float]:
+    """Closed-form 3D inverse kinematics: foot (x, y, z) [m] -> hardware (knee, hip_pitch, hip_roll) [deg].
+
+    Uses the mechanical knee-backward branch (beta in (0, pi)) matching the URDF leg.
+    """
+    if not (math.isfinite(x_m) and math.isfinite(y_m) and math.isfinite(z_m)):
+        raise ValueError("足端目标坐标必须为有限数值")
+
+    l_hip = geom.hip_lateral_offset_m
+    r_yz_sq = y_m * y_m + z_m * z_m
+    if r_yz_sq < l_hip * l_hip:
+        raise ValueError(
+            f"目标点 (y={y_m:.4f}, z={z_m:.4f}) 距离髋侧摆轴过近，小于偏置 |{l_hip:.4f}| m"
+        )
+    z_leg = -math.sqrt(r_yz_sq - l_hip * l_hip)
+
+    cos_q1 = (y_m * l_hip + z_m * z_leg) / r_yz_sq
+    sin_q1 = (y_m * z_leg - z_m * l_hip) / r_yz_sq
+    q1 = math.atan2(sin_q1, cos_q1)
+
+    l1 = geom.thigh_length_m
+    l2 = geom.calf_length_m
+    r_sq = x_m * x_m + z_leg * z_leg
+    cos_beta = (r_sq - l1 * l1 - l2 * l2) / (2.0 * l1 * l2)
+    if cos_beta < -1.0 - 1e-9 or cos_beta > 1.0 + 1e-9:
+        r = math.sqrt(r_sq)
+        raise ValueError(
+            f"目标足端 ({x_m*1000:.1f}, {y_m*1000:.1f}, {z_m*1000:.1f}) mm 超出连杆可达范围 "
+            f"(r={r*1000:.1f} mm, 允许 [{abs(l1-l2)*1000:.1f}, {(l1+l2)*1000:.1f}] mm)"
+        )
+    cos_beta = max(-1.0, min(1.0, cos_beta))
+    beta = math.acos(cos_beta)
+
+    psi = math.atan2(l2 * math.sin(beta), l1 + l2 * math.cos(beta))
+    q2 = math.atan2(x_m, -z_leg) - psi
+    q3 = beta - geom.calf_zero_angle_rad
+
+    hip_roll_deg = math.degrees(q1) * geom.roll_sign
+    hip_pitch_deg = -math.degrees(q2)
+    knee_deg = geom.knee_zero_urdf_deg - math.degrees(q3)
+    return (knee_deg, hip_pitch_deg, hip_roll_deg)
+
+
+def _cycloid_progress(u: float) -> float:
+    """Monotonic C1-smooth cycloid progress in [0, 1] with zero slope at u=0 and u=1."""
+    theta = 2.0 * math.pi * u
+    return (theta - math.sin(theta)) / (2.0 * math.pi)
+
+
+def sample_cycloid_foot(
+    phase: float,
+    params: GaitParams,
+    geom: RightRearLegGeometry = RightRearLegGeometry(),
+) -> Tuple[float, float, float]:
+    """Sample foot position (x, y, z) [m] at normalized phase in [0, 1).
+
+    Phase convention (starts and ends at neutral mid-stance so startup and finish are seamless):
+      - [0, stance_half):                 rear half of stance (center -> rear)
+      - [stance_half, stance_half+swing): swing phase (rear -> front with cycloid lift)
+      - [stance_half+swing, 1):           front half of stance (front -> center)
+    """
+    if not (0.1 <= params.swing_ratio <= 0.9):
+        raise ValueError("swing_ratio 必须在 [0.1, 0.9] 范围内")
+    if params.stance_profile not in ("linear", "smooth"):
+        raise ValueError("stance_profile 仅支持 'linear' 或 'smooth'")
+
+    p = phase % 1.0
+    stance_ratio = 1.0 - params.swing_ratio
+    stance_half = 0.5 * stance_ratio
+    swing_end = stance_half + params.swing_ratio
+
+    y_center = geom.hip_lateral_offset_m + params.stand_y_offset_m
+
+    if p < stance_half:
+        u_stance = 0.5 + 0.5 * (p / stance_half)
+        s = _cycloid_progress(u_stance) if params.stance_profile == "smooth" else u_stance
+        x = params.stand_x_m + params.stride_x_m * (0.5 - s)
+        y = y_center + params.stride_y_m * (0.5 - s)
+        z = params.stand_z_m
+    elif p < swing_end:
+        u = (p - stance_half) / params.swing_ratio
+        s = _cycloid_progress(u)
+        x = params.stand_x_m + params.stride_x_m * (-0.5 + s)
+        y = y_center + params.stride_y_m * (-0.5 + s)
+        z = params.stand_z_m + params.step_height_m * 0.5 * (1.0 - math.cos(2.0 * math.pi * u))
+    else:
+        u_stance = 0.5 * ((p - swing_end) / stance_half)
+        s = _cycloid_progress(u_stance) if params.stance_profile == "smooth" else u_stance
+        x = params.stand_x_m + params.stride_x_m * (0.5 - s)
+        y = y_center + params.stride_y_m * (0.5 - s)
+        z = params.stand_z_m
+
+    return (x, y, z)
+
+
+def build_gait_plan(
+    params: GaitParams,
+    geom: RightRearLegGeometry = RightRearLegGeometry(),
+    rate_hz: float = 50.0,
+    limit_margin_deg: float = 2.0,
+    velocity_gain: float = 1.05,
+    min_cmd_speed_rad_s: float = 0.05,
+    max_speed_scale: float = 0.95,
+    enforce_urdf_knee_limits: bool = True,
+) -> GaitPlan:
+    """Pre-compute and validate an entire periodic gait cycle against all DogH7 limits."""
+    if not (math.isfinite(params.period_s) and params.period_s > 0.0):
+        raise ValueError("步态周期 period_s 必须为正数")
+    if not (math.isfinite(rate_hz) and 5.0 <= rate_hz <= 200.0):
+        raise ValueError("下发频率 rate_hz 必须在 [5, 200] Hz 范围内")
+    if not (0.0 <= limit_margin_deg < 20.0):
+        raise ValueError("limit_margin_deg 必须在 [0, 20) 度范围内")
+    if not (1.0 <= velocity_gain <= 2.0):
+        raise ValueError("velocity_gain 必须在 [1.0, 2.0] 范围内")
+    if not (0.01 <= min_cmd_speed_rad_s <= 0.5):
+        raise ValueError("min_cmd_speed_rad_s 必须在 [0.01, 0.5] rad/s 范围内")
+    if not (0.1 <= max_speed_scale <= 1.0):
+        raise ValueError("max_speed_scale 必须在 [0.1, 1.0] 范围内")
+
+    steps = max(4, int(round(params.period_s * rate_hz)))
+    dt = params.period_s / steps
+    actual_rate_hz = 1.0 / dt
+
+    samples_xyz: List[Tuple[float, float, float]] = []
+    samples_joints: List[Tuple[float, float, float]] = []
+
+    for i in range(steps):
+        phase = i / steps
+        xyz = sample_cycloid_foot(phase, params, geom)
+        joints = ik_right_rear(*xyz, geom=geom)
+        samples_xyz.append(xyz)
+        samples_joints.append(joints)
+
+    axis_names = ("膝关节(A/D)", "大腿俯仰(B/E)", "髋侧摆(C/F)")
+    for i, joints in enumerate(samples_joints):
+        for axis_idx, angle in enumerate(joints):
+            low, high = MOTOR_POSITION_LIMITS_DEG[axis_idx]
+            safe_low = low + limit_margin_deg
+            safe_high = high - limit_margin_deg
+            if not (safe_low <= angle <= safe_high):
+                raise ValueError(
+                    f"步态第 {i}/{steps} 点 {axis_names[axis_idx]} 角度 {angle:.2f}° "
+                    f"超出安全范围 [{safe_low:.1f}°, {safe_high:.1f}°] "
+                    f"(固件限位 [{low:.1f}°, {high:.1f}°])；请减小步长/抬腿高度或调整站高 stand_z"
+                )
+        q3_urdf = geom.knee_zero_urdf_deg - joints[0]
+        if enforce_urdf_knee_limits and not (
+            geom.urdf_knee_min_deg - 1e-6 <= q3_urdf <= geom.urdf_knee_max_deg + 1e-6
+        ):
+            raise ValueError(
+                f"步态第 {i}/{steps} 点膝关节 URDF 角度 {q3_urdf:.2f}° 超出模型限位 "
+                f"[{geom.urdf_knee_min_deg:.1f}°, {geom.urdf_knee_max_deg:.1f}°]"
+            )
+
+    waypoints: List[GaitWaypoint] = []
+    max_vels = [0.0, 0.0, 0.0]
+
+    for i in range(steps):
+        prev_j = samples_joints[(i - 1) % steps]
+        curr_j = samples_joints[i]
+        vels: List[float] = []
+        for axis_idx in range(3):
+            raw_vel = abs(math.radians(curr_j[axis_idx] - prev_j[axis_idx])) / dt
+            cmd_vel = max(min_cmd_speed_rad_s, raw_vel * velocity_gain)
+            hard_limit = MOTOR_SPEED_LIMITS_RAD_S[axis_idx]
+            safe_limit = hard_limit * max_speed_scale
+            if cmd_vel > safe_limit:
+                suggested_period = params.period_s * (cmd_vel / safe_limit) * 1.05
+                raise ValueError(
+                    f"步态第 {i}/{steps} 点 {axis_names[axis_idx]} 所需速度 {cmd_vel:.3f} rad/s "
+                    f"超过允许上限 {safe_limit:.3f} rad/s (固件上限 {hard_limit:.1f} rad/s)；"
+                    f"建议将周期 --period 增大至 ≥ {suggested_period:.2f} s 或减小步长/抬腿高度"
+                )
+            vels.append(cmd_vel)
+            if cmd_vel > max_vels[axis_idx]:
+                max_vels[axis_idx] = cmd_vel
+
+        x, y, z = samples_xyz[i]
+        knee_deg, hip_pitch_deg, hip_roll_deg = curr_j
+        waypoints.append(
+            GaitWaypoint(
+                index=i,
+                phase=i / steps,
+                x_m=x,
+                y_m=y,
+                z_m=z,
+                knee_deg=knee_deg,
+                hip_pitch_deg=hip_pitch_deg,
+                hip_roll_deg=hip_roll_deg,
+                knee_vel_rad_s=vels[0],
+                hip_pitch_vel_rad_s=vels[1],
+                hip_roll_vel_rad_s=vels[2],
+            )
+        )
+
+    k_vals = [w.knee_deg for w in waypoints]
+    p_vals = [w.hip_pitch_deg for w in waypoints]
+    r_vals = [w.hip_roll_deg for w in waypoints]
+    q3_vals = [geom.knee_zero_urdf_deg - k for k in k_vals]
+
+    return GaitPlan(
+        params=params,
+        geometry=geom,
+        rate_hz=actual_rate_hz,
+        dt_s=dt,
+        waypoints=tuple(waypoints),
+        knee_range_deg=(min(k_vals), max(k_vals)),
+        hip_pitch_range_deg=(min(p_vals), max(p_vals)),
+        hip_roll_range_deg=(min(r_vals), max(r_vals)),
+        max_vel_rad_s=(max_vels[0], max_vels[1], max_vels[2]),
+        urdf_knee_range_deg=(min(q3_vals), max(q3_vals)),
+    )
+
+
+def format_six_axis_command(
+    angles_deg: Tuple[float, float, float, float, float, float],
+    speeds_rad_s: Tuple[float, float, float, float, float, float],
+) -> str:
+    """Format a DogH7 6-axis position+speed USB command string."""
+    parts = []
+    for axis, angle, speed in zip("ABCDEF", angles_deg, speeds_rad_s):
+        clean_angle = 0.0 if abs(angle) < 1e-6 else angle
+        parts.append(f"{axis}L{clean_angle:.2f}V{speed:.3f}")
+    return "".join(parts) + "Z"
