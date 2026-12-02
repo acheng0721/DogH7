@@ -34,7 +34,7 @@ from leg_kinematics import (
     GaitPlan,
     RightRearLegGeometry,
     build_gait_plan,
-    format_six_axis_command,
+    format_six_axis_position_command,
 )
 from usb_cdc import UsbCdcPort
 from usb_motor import AXES, POSITION_LIMITS, validate, write_all
@@ -401,9 +401,8 @@ def query_initial_state(link: UsbCdcPort, reader: UsbFeedbackReader, timeout_s: 
 def send_six_axis_target(
     link: UsbCdcPort,
     angles_deg: Tuple[float, float, float, float, float, float],
-    speeds_rad_s: Tuple[float, float, float, float, float, float],
 ) -> str:
-    cmd = format_six_axis_command(angles_deg, speeds_rad_s)
+    cmd = format_six_axis_position_command(angles_deg)
     validate(cmd, single_axis=False)
     write_all(link.fd, cmd.encode("ascii"))
     return cmd
@@ -416,29 +415,68 @@ def move_to_start_pose(
     target_active: Tuple[float, float, float],
     hold_other: Tuple[float, float, float],
     init_speed_rad_s: float,
-    tolerance_deg: float = 1.5,
+    tolerance_deg: float = 2.5,
+    ramp_rate_hz: float = 50.0,
 ) -> None:
+    """Smoothly interpolate in small steps to the start pose (required for direct MIT PD mode)."""
     active_axes = ("A", "B", "C") if motor_group == "abc" else ("D", "E", "F")
-    angles = assemble_six_axes(motor_group, target_active, hold_other)
+    final_angles = assemble_six_axes(motor_group, target_active, hold_other)
     initial = reader.latest
-    max_delta_deg = max(
-        abs(angles[i] - initial[axis].angle_deg)
-        for i, axis in enumerate(AXES)
+    start_angles = tuple(
+        clamp(initial[axis].angle_deg, low, high)
+        for axis, (low, high) in zip(AXES, POSITION_LIMITS)
     )
-    speeds = (init_speed_rad_s,) * 6
-    cmd = send_six_axis_target(link, angles, speeds)
+    max_delta_deg = max(
+        abs(final_angles[i] - start_angles[i]) for i in range(6)
+    )
     est_time = math.radians(max_delta_deg) / init_speed_rad_s
-    timeout_s = max(2.0, est_time * 1.6 + 2.0)
+    ramp_dt = 1.0 / ramp_rate_hz
+    ramp_steps = max(1, int(math.ceil(est_time * ramp_rate_hz)))
+
     print(
-        f"[起步] 缓慢移动到右后腿起始站立姿态 "
+        f"[起步] MIT PD 平滑插值移动到右后腿起始站立姿态 "
         f"{active_axes[0]}={target_active[0]:.2f}° {active_axes[1]}={target_active[1]:.2f}° "
-        f"{active_axes[2]}={target_active[2]:.2f}° (速度 {init_speed_rad_s:.2f} rad/s, 预计 {est_time:.2f} s)",
+        f"{active_axes[2]}={target_active[2]:.2f}° (速度 {init_speed_rad_s:.2f} rad/s, {ramp_steps} 步 / {est_time:.2f} s)",
         flush=True,
     )
-    print(f"[起步] 发送: {cmd}", flush=True)
 
-    deadline = time.monotonic() + timeout_s
+    t0 = time.monotonic()
     last_print = 0.0
+    for step in range(1, ramp_steps + 1):
+        target_time = t0 + (step - 1) * ramp_dt
+        while True:
+            remaining = target_time - time.monotonic()
+            if remaining <= 0.0:
+                break
+            reader.poll(min(0.01, remaining))
+            reader.check_health(require_all_axes=True)
+
+        alpha = step / ramp_steps
+        interp_angles = tuple(
+            start_angles[i] + (final_angles[i] - start_angles[i]) * alpha
+            for i in range(6)
+        )
+        send_six_axis_target(link, interp_angles)  # type: ignore[arg-type]
+        reader.poll(0.0)
+        reader.check_health(require_all_axes=True)
+
+        now = time.monotonic()
+        if now - last_print >= 0.4:
+            errs = [
+                abs(reader.latest[axis].angle_deg - target_active[i])
+                for i, axis in enumerate(active_axes)
+            ]
+            print(
+                f"  起步中 ({alpha*100:4.0f}%): "
+                f"{active_axes[0]}={reader.latest[active_axes[0]].angle_deg:+6.2f}° (err {errs[0]:4.2f}°) | "
+                f"{active_axes[1]}={reader.latest[active_axes[1]].angle_deg:+6.2f}° (err {errs[1]:4.2f}°) | "
+                f"{active_axes[2]}={reader.latest[active_axes[2]].angle_deg:+6.2f}° (err {errs[2]:4.2f}°)",
+                flush=True,
+            )
+            last_print = now
+
+    # Wait briefly for PD tracking to settle within tolerance.
+    deadline = time.monotonic() + 2.0
     while time.monotonic() < deadline:
         reader.poll(0.02)
         reader.check_health(require_all_axes=True)
@@ -449,14 +487,6 @@ def move_to_start_pose(
             abs(reader.latest[axis].angle_deg - target_active[i])
             for i, axis in enumerate(active_axes)
         ]
-        if now - last_print >= 0.4:
-            print(
-                f"  当前: {active_axes[0]}={reader.latest[active_axes[0]].angle_deg:+6.2f}° (err {errs[0]:4.2f}°) | "
-                f"{active_axes[1]}={reader.latest[active_axes[1]].angle_deg:+6.2f}° (err {errs[1]:4.2f}°) | "
-                f"{active_axes[2]}={reader.latest[active_axes[2]].angle_deg:+6.2f}° (err {errs[2]:4.2f}°)",
-                flush=True,
-            )
-            last_print = now
         if all(err <= tolerance_deg for err in errs):
             print("[起步] 已到达右后腿起始站立姿态。", flush=True)
             return
@@ -582,8 +612,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--stand-y-offset-mm", type=float, default=0.0, help="可选侧向偏移 mm（默认 0 mm）")
     parser.add_argument("--swing-ratio", type=float, default=0.5, help="摆动相占空比（默认 0.5）")
     parser.add_argument("--stance-profile", choices=("linear", "smooth"), default="smooth", help="支撑相速度曲线（默认 smooth，消除起落脚速度拐点）")
-    parser.add_argument("--rate", type=float, default=50.0, help="USB 指令下发频率 Hz（默认 50 Hz）")
-    parser.add_argument("--lookahead-steps", type=int, default=2, help="单调段前瞻步数（默认 2，避免下位机 5 ms 步进提前到点把速度前馈清零）")
+    parser.add_argument("--rate", type=float, default=100.0, help="USB 指令下发频率 Hz（MIT PD 模式默认 100 Hz，步距更细）")
+    parser.add_argument("--lookahead-steps", type=int, default=0, help="直接 MIT PD 模式无需前瞻（默认 0）")
     parser.add_argument("--init-speed", type=float, default=0.25, help="起步移动到站立姿态的速度 rad/s（默认 0.25）")
     parser.add_argument("--hold-other", "--hold-def", dest="hold_other",
                         help="手动指定另一条腿三轴保持角度（度），例如 0,0,0；默认自动读取 QZ 保持当前角")
@@ -663,20 +693,15 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.dry_run:
         hold_other = explicit_hold_other if explicit_hold_other is not None else (0.0, 0.0, 0.0)
-        print("\n=== Dry-Run 示例 USB 指令（未连接硬件）===")
+        print("\n=== Dry-Run 示例 USB 指令（MIT PD 无 V 协议，未连接硬件）===")
         for idx in (0, len(plan.waypoints) // 4, len(plan.waypoints) // 2, 3 * len(plan.waypoints) // 4):
             w = plan.waypoints[idx]
             angles = assemble_six_axes(
                 args.motor_group,
-                (w.cmd_knee_deg, w.cmd_hip_pitch_deg, w.cmd_hip_roll_deg),
+                (w.knee_deg, w.hip_pitch_deg, w.hip_roll_deg),
                 hold_other,
             )
-            speeds = assemble_six_axes(
-                args.motor_group,
-                (w.knee_vel_rad_s, w.hip_pitch_vel_rad_s, w.hip_roll_vel_rad_s),
-                (args.init_speed, args.init_speed, args.init_speed),
-            )
-            cmd = format_six_axis_command(angles, speeds)
+            cmd = format_six_axis_position_command(angles)
             validate(cmd, single_axis=False)
             print(
                 f"  step={w.index:3d} phase={w.phase:.2f} foot=({w.x_m*1000:+6.1f},{w.z_m*1000:+6.1f})mm -> {cmd}"
@@ -747,7 +772,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         total_steps: Optional[int] = None if args.cycles == 0 else (args.cycles * steps_per_cycle + 1)
         cycle_label = "持续（Ctrl+C 停止）" if args.cycles == 0 else f"{args.cycles} 周期"
         print(
-            f"\n[步态运行] 开始右后腿（{''.join(active_axes)}）摆线步态：{cycle_label}，频率 {plan.rate_hz:.1f} Hz ...",
+            f"\n[步态运行] 开始右后腿（{''.join(active_axes)}）MIT PD 直接角度步态：{cycle_label}，频率 {plan.rate_hz:.1f} Hz ...",
             flush=True,
         )
 
@@ -756,7 +781,6 @@ def main(argv: Optional[List[str]] = None) -> int:
             logger.reset_origin("gait")
         last_telemetry = t0
         step_idx = 0
-        hold_speed = args.init_speed
 
         while total_steps is None or step_idx < total_steps:
             target_time = t0 + step_idx * plan.dt_s
@@ -768,16 +792,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 reader.check_health(require_all_axes=True)
 
             w = plan.waypoints[step_idx % steps_per_cycle]
-            is_final_stop = total_steps is not None and (step_idx == total_steps - 1)
             nominal_angles = (w.knee_deg, w.hip_pitch_deg, w.hip_roll_deg)
-            target_angles = nominal_angles if is_final_stop else (
-                w.cmd_knee_deg, w.cmd_hip_pitch_deg, w.cmd_hip_roll_deg
-            )
-            active_speeds = (w.knee_vel_rad_s, w.hip_pitch_vel_rad_s, w.hip_roll_vel_rad_s)
-            angles = assemble_six_axes(args.motor_group, target_angles, hold_other)
-            speeds = assemble_six_axes(args.motor_group, active_speeds, (hold_speed, hold_speed, hold_speed))
+            angles = assemble_six_axes(args.motor_group, nominal_angles, hold_other)
             tx_start = time.monotonic()
-            send_six_axis_target(link, angles, speeds)
+            send_six_axis_target(link, angles)
             tx_end = time.monotonic()
             if logger is not None:
                 logger.log_cmd(
@@ -786,7 +804,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     step_idx=step_idx,
                     phase=w.phase,
                     cmd_angles=nominal_angles,
-                    cmd_speeds=active_speeds,
+                    cmd_speeds=(0.0, 0.0, 0.0),
                 )
             reader.poll(0.0)
             reader.check_health(require_all_axes=True)

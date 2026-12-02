@@ -88,7 +88,7 @@ static void test_six_motor_can(void)
   for (unsigned i=0;i<MOTOR_COUNT;i++)
   {
     uint8_t expected[8];
-    Motorevo_PackMit(target[i]*MOTOR_DEG_TO_RAD,0,MOTOR_MIT_KP,MOTOR_MIT_KD,0,&motor_states[i],expected);
+    Motorevo_PackMit(target[i]*MOTOR_DEG_TO_RAD,0,motor_states[i].mit_kp,motor_states[i].mit_kd,0,&motor_states[i],expected);
     assert(!memcmp(transmitted+(motor_states[i].id-1)*8,expected,8));
   }
   for (unsigned slot=MOTOR_COUNT;slot<8;slot++) assert(!memcmp(transmitted+slot*8,neutral,8));
@@ -171,7 +171,14 @@ static void test_axis_limit_control(void)
           Motorevo_RunMotorControl(&motor,tick,0.005f,frame);
           assert(motor.command_position_rad>=lower[i]*MOTOR_DEG_TO_RAD);
           assert(motor.command_position_rad<=upper[i]*MOTOR_DEG_TO_RAD);
-          assert(fabsf(motor.command_position_rad-previous)<=0.001501f);
+          if (mode)
+            assert(fabsf(motor.command_position_rad-previous)<=0.001501f);
+          else
+          {
+            assert(fabsf(motor.command_position_rad-endpoint)<0.00001f);
+            assert(fabsf(motor.command_velocity_rad_s)<0.00001f);
+            assert(fabsf(native_velocity(frame))<0.003f);
+          }
           float output=native_position(frame)/motor.gear_ratio*motor.direction*MOTOR_RAD_TO_DEG;
           assert(output>=lower[i] && output<=upper[i]);
         }

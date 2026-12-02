@@ -35,27 +35,32 @@ def validate(command, single_axis=False):
                 .05 <= threshold < abort <= 50 and .005 <= speed <= .3 and 5 < travel <= 90):
             raise ValueError("找零参数：0.05≤T<M≤50 Nm，0.005≤V≤0.3 rad/s，5<D≤90 度")
         return command
-    position = re.fullmatch(
-        "".join(rf"{axis}L({decimal})V({decimal})" for axis in axes) + "Z", command,
-    )
+    if single_axis:
+        position = re.fullmatch(
+            "".join(rf"{axis}L({decimal})V({decimal})" for axis in axes) + "Z", command,
+        )
+    else:
+        position = re.fullmatch(
+            "".join(rf"{axis}L({decimal})" for axis in axes) + "Z", command,
+        )
     velocity = re.fullmatch(
         "V" + "".join(rf"{axis}({decimal})" for axis in axes) + "Z", command,
     )
     if len(command) > 256 or (position is None and velocity is None):
         if single_axis:
             raise ValueError("1 号标定命令：AL30V0.03Z、VA-0.03Z、SZ、QZ、OAZ 或 ZEROA")
-        raise ValueError("命令格式：AL30V0.3BL30V0.3CL30V0.3DL30V0.3EL30V0.3FL30V0.3Z、VA0B0C0D0E0F0Z、SZ、QZ 或 ZEROA～ZEROF")
+        raise ValueError("命令格式：AL30BL30CL30DL30EL30FL30Z、VA0B0C0D0E0F0Z、SZ、QZ 或 ZEROA～ZEROF")
     numbers = list(map(float, (position or velocity).groups()))
     if not all(map(math.isfinite, numbers)):
         raise ValueError("数值必须有限")
     if position:
+        angles = numbers[::2] if single_axis else numbers
         if not all(lower <= angle <= upper for angle, (lower, upper) in
-                   zip(numbers[::2], POSITION_LIMITS)):
+                   zip(angles, POSITION_LIMITS)):
             raise ValueError("1 号角度范围为 0～90 度" if single_axis else
                              "A/B/D/E 角度范围为 0～90 度，C/F 为 -35～35 度")
-        if not all(0 < speed <= limit for speed, limit in zip(numbers[1::2], SPEED_LIMITS)):
-            raise ValueError("1 号位置速度须为正数且 ≤1 rad/s" if single_axis else
-                             "位置速度须为正数：A/D ≤1 rad/s，B/C/E/F ≤3 rad/s")
+        if single_axis and not all(0 < speed <= limit for speed, limit in zip(numbers[1::2], SPEED_LIMITS)):
+            raise ValueError("1 号位置速度须为正数且 ≤1 rad/s")
     elif not all(-limit <= speed <= limit for speed, limit in zip(numbers, SPEED_LIMITS)):
         raise ValueError("1 号输出轴速度范围：±1 rad/s" if single_axis else
                          "输出轴速度范围：A/D ±1 rad/s，B/C/E/F ±3 rad/s")

@@ -13,19 +13,18 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from usb_motor import validate
 
-POSITION = "AL30V0.3BL30V0.3CL30V0.3DL30V0.3EL30V0.3FL30V0.3Z"
+POSITION = "AL30BL30CL30DL30EL30FL30Z"
 VELOCITY = "VA0.3B0.3C0.3D0.3E0.3F0.3Z"
 
 
-def position(angles, speeds=(.3,) * 6):
-    return "".join(f"{axis}L{angle}V{speed}" for axis, angle, speed in
-                   zip("ABCDEF", angles, speeds)) + "Z"
+def position(angles):
+    return "".join(f"{axis}L{angle}" for axis, angle in zip("ABCDEF", angles)) + "Z"
 
 
 class UsbMotorToolTest(unittest.TestCase):
     def test_validation(self):
         for command in (POSITION, position([0] * 6),
-                        position([90, 90, -35, 90, 90, 35], [1, 3, 3, 1, 3, 3]),
+                        position([90, 90, -35, 90, 90, 35]),
                         position([0, 0, 35, 0, 0, -35]),
                         "VA-1B3C3D1E-3F-3Z", "VA+.3B-.3C-.3D+.3E-.3F-.3Z",
                         "VA0B0C0D0E0F0Z", "SZ", "QZ"):
@@ -38,30 +37,26 @@ class UsbMotorToolTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate(position(angles))
             limit = 1 if axis % 3 == 0 else 3
-            for invalid_speed in (0, -.3, limit + .1):
-                speeds = [.3] * 6
-                speeds[axis] = invalid_speed
-                with self.assertRaises(ValueError):
-                    validate(position([0] * 6, speeds))
             for invalid_speed in (-limit - .1, limit + .1):
                 speeds = [0] * 6
                 speeds[axis] = invalid_speed
                 command = "V" + "".join(f"{a}{v}" for a, v in zip("ABCDEF", speeds)) + "Z"
                 with self.assertRaises(ValueError):
                     validate(command)
-        for command in (POSITION.replace("V0.3", "Vnan", 1),
-                        POSITION.replace("V0.3", "V1e-2", 1),
-                        POSITION.replace("V0.3", "Vinf", 1),
-                        "AL30V0.3BL30V0.3CL30V0.3E", "LA30B30C30E", "SE", "QE"):
+        for command in (POSITION.replace("AL30", "ALnan", 1),
+                        POSITION.replace("AL30", "AL1e-2", 1),
+                        POSITION.replace("AL30", "ALinf", 1),
+                        "AL30V0.3BL30V0.3CL30V0.3DL30V0.3EL30V0.3FL30V0.3Z",
+                        "AL30BL30CL30E", "LA30B30C30E", "SE", "QE"):
             with self.assertRaises(ValueError):
                 validate(command)
 
     def test_new_protocol_requires_complete_ordered_axes(self):
         for command in (POSITION[:POSITION.index("FL")]+"Z",
                         POSITION.replace("DL", "AL"),
-                        POSITION.replace("DL30V0.3EL30V0.3", "EL30V0.3DL30V0.3"),
-                        POSITION.replace("CL30V0.3", "CL30"),
-                        POSITION.replace("AL30V0.3", "LA30VA0.3"),
+                        POSITION.replace("DL30EL30", "EL30DL30"),
+                        POSITION.replace("CL30", "CL30V0.3"),
+                        POSITION.replace("AL30", "LA30"),
                         POSITION[:-1]+"E", POSITION[:-1], POSITION+"x",
                         "VA0B0C0D0E0Z", "VA0B0C0D0F0E0Z"):
             with self.assertRaises(ValueError):
@@ -120,7 +115,7 @@ class UsbMotorToolTest(unittest.TestCase):
         self.assertEqual(self.run_tool("QZ"), b"QZ")
         self.assertEqual(self.run_tool("SZ"), b"SZ")
         self.assertEqual(self.run_tool(POSITION), POSITION.encode())
-        command = position([90, 90, -35, 90, 90, -35], [.333333] * 6)
+        command = position(["89.999999", "89.999999", "-34.999999", "89.999999", "89.999999", "-34.999999"])
         self.assertGreater(len(command), 64)
         self.assertEqual(self.run_tool(command), command.encode())
 

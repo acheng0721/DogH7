@@ -1,6 +1,7 @@
 /* Exercise the actual constant-speed position reference and MIT packing. */
 #include "main.h"
 #include "motor_command.h"
+#include "motor_homing.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>

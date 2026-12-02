@@ -45,7 +45,9 @@ with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
     ], check=True)
     subprocess.run([str(homing_binary)], check=True)
     generated = ('#include "motor_velocity_reference.h"\n' + section("PD") + section("PV")
-                 + "\n".join(map(function, names)))
+                 + "\n".join(map(function, names[:9]))
+                 + "\n#if DOGH7_MOTOR1_CALIBRATION\n" + function("Motorevo_StepPositionReference") + "\n#endif\n"
+                 + "\n".join(map(function, names[10:])))
     (directory / "motor_control_under_test.inc").write_text(generated)
     (directory / "motor_can_under_test.inc").write_text("\n".join(map(function, [
         "Motorevo_TryStartup", "Motorevo_RunControlCycle", "Motorevo_ServiceFaultRecovery",
@@ -64,6 +66,7 @@ with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
     subprocess.run([
         "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
         "-Wno-unused-variable", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+        "-DDOGH7_MOTOR1_CALIBRATION=1",
         "-I", str(ROOT / "tests/mocks"), "-I", str(ROOT / "Core/Inc"),
         "-I", str(directory), str(ROOT / "tests/test_position_reference.c"),
         "-lm", "-o", str(trajectory_binary),

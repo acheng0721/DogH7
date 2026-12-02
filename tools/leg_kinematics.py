@@ -403,11 +403,22 @@ def build_gait_plan(
     )
 
 
+def format_six_axis_position_command(
+    angles_deg: Tuple[float, float, float, float, float, float],
+) -> str:
+    """Format a DogH7 6-axis direct MIT PD position USB command string (no V field)."""
+    parts = []
+    for axis, angle in zip("ABCDEF", angles_deg):
+        clean_angle = 0.0 if abs(angle) < 1e-6 else angle
+        parts.append(f"{axis}L{clean_angle:.2f}")
+    return "".join(parts) + "Z"
+
+
 def format_six_axis_command(
     angles_deg: Tuple[float, float, float, float, float, float],
     speeds_rad_s: Tuple[float, float, float, float, float, float],
 ) -> str:
-    """Format a DogH7 6-axis position+speed USB command string."""
+    """Format a legacy 6-axis position+speed USB command string."""
     parts = []
     for axis, angle, speed in zip("ABCDEF", angles_deg, speeds_rad_s):
         clean_angle = 0.0 if abs(angle) < 1e-6 else angle

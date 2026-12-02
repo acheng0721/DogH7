@@ -70,8 +70,12 @@ static int parse(const char *data, MotorCommand *command)
     result.kind = MOTOR_COMMAND_POSITION;
     for (uint8_t i = 0U; i < MOTOR_COMMAND_AXIS_COUNT; i++)
     {
+#if DOGH7_MOTOR1_CALIBRATION
       if (*p++ != (char)('A' + i) || *p++ != 'L' || !decimal(&p, &result.values[i]) ||
           *p++ != 'V' || !decimal(&p, &result.speeds_rad_s[i])) return 0;
+#else
+      if (*p++ != (char)('A' + i) || *p++ != 'L' || !decimal(&p, &result.values[i])) return 0;
+#endif
     }
     if (*p != '\0') return 0;
   }

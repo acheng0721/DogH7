@@ -24,7 +24,7 @@ from leg_kinematics import (
     RightRearLegGeometry,
     build_gait_plan,
     fk_right_rear,
-    format_six_axis_command,
+    format_six_axis_position_command,
     ik_right_rear,
     sample_cycloid_foot,
 )
@@ -32,12 +32,12 @@ from usb_motor import validate
 
 
 POS_CMD_RE = re.compile(
-    r"AL([+-]?\d+(?:\.\d+)?)V([+-]?\d+(?:\.\d+)?)"
-    r"BL([+-]?\d+(?:\.\d+)?)V([+-]?\d+(?:\.\d+)?)"
-    r"CL([+-]?\d+(?:\.\d+)?)V([+-]?\d+(?:\.\d+)?)"
-    r"DL([+-]?\d+(?:\.\d+)?)V([+-]?\d+(?:\.\d+)?)"
-    r"EL([+-]?\d+(?:\.\d+)?)V([+-]?\d+(?:\.\d+)?)"
-    r"FL([+-]?\d+(?:\.\d+)?)V([+-]?\d+(?:\.\d+)?)Z"
+    r"AL([+-]?\d+(?:\.\d+)?)"
+    r"BL([+-]?\d+(?:\.\d+)?)"
+    r"CL([+-]?\d+(?:\.\d+)?)"
+    r"DL([+-]?\d+(?:\.\d+)?)"
+    r"EL([+-]?\d+(?:\.\d+)?)"
+    r"FL([+-]?\d+(?:\.\d+)?)Z"
 )
 
 
@@ -106,9 +106,8 @@ class LegKinematicsTest(unittest.TestCase):
                 ):
                     self.assertGreater(vel, 0.0)
                     self.assertLessEqual(vel, limit)
-                cmd = format_six_axis_command(
-                    (w.cmd_knee_deg, w.cmd_hip_pitch_deg, w.cmd_hip_roll_deg, 10.0, 20.0, -5.0),
-                    (w.knee_vel_rad_s, w.hip_pitch_vel_rad_s, w.hip_roll_vel_rad_s, 0.25, 0.25, 0.25),
+                cmd = format_six_axis_position_command(
+                    (w.knee_deg, w.hip_pitch_deg, w.hip_roll_deg, 10.0, 20.0, -5.0),
                 )
                 self.assertEqual(validate(cmd), cmd)
 
@@ -236,7 +235,7 @@ class UsbLegGaitToolTest(unittest.TestCase):
                         else:
                             m = POS_CMD_RE.fullmatch(full)
                             self.assertIsNotNone(m, f"Unexpected frame: {full}")
-                            vals = [float(m.group(k)) for k in range(1, 13, 2)]
+                            vals = [float(m.group(k)) for k in range(1, 7)]
                             parsed_pos_cmds.append(vals)
                             current_angles = vals
                             os.write(master, self._format_fb_block(current_angles))
@@ -322,7 +321,7 @@ class UsbLegGaitToolTest(unittest.TestCase):
                         else:
                             m = POS_CMD_RE.fullmatch(full)
                             self.assertIsNotNone(m, f"Unexpected frame: {full}")
-                            current_angles = [float(m.group(k)) for k in range(1, 13, 2)]
+                            current_angles = [float(m.group(k)) for k in range(1, 7)]
                             pos_cmd_count += 1
                             os.write(master, self._format_fb_block(current_angles))
                             if pos_cmd_count >= 10 and not sigint_sent:

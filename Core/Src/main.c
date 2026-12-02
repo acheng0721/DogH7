@@ -148,8 +148,19 @@
 #define MOTOR6_POSITION_MIN_DEG        MOTOR3_POSITION_MIN_DEG
 #define MOTOR6_POSITION_MAX_DEG        MOTOR3_POSITION_MAX_DEG
 #define MOTOR6_POSITION_SPEED_DEG_S    MOTOR3_POSITION_SPEED_DEG_S
-#define MOTOR_MIT_KP                 (30.0f)  /* MIT 位置刚度，Nm/rad */
-#define MOTOR_MIT_KD                 ( 2.0f)  /* MIT 速度阻尼，Nm/(rad/s) */
+#define MOTOR_MIT_KP                 (30.0f)  /* 默认 MIT 位置刚度，Nm/rad */
+#define MOTOR_MIT_KD                 ( 2.0f)  /* 默认 MIT 速度阻尼，Nm/(rad/s) */
+#if DOGH7_MOTOR1_CALIBRATION
+#define MOTOR1_MIT_KP                MOTOR_MIT_KP
+#define MOTOR1_MIT_KD                MOTOR_MIT_KD
+#else
+#define MOTOR1_MIT_KP                (30.0f)  /* A/D (3:1 减速) MIT 刚度 */
+#define MOTOR1_MIT_KD                ( 1.5f)  /* A/D (3:1 减速) MIT 阻尼 */
+#define MOTOR2_MIT_KP                (70.0f)  /* B/E (1:1 大腿) MIT 刚度，减小低速静摩擦死区 */
+#define MOTOR2_MIT_KD                ( 1.5f)  /* B/E (1:1 大腿) MIT 阻尼 */
+#define MOTOR3_MIT_KP                (60.0f)  /* C/F (1:1 侧摆) MIT 刚度 */
+#define MOTOR3_MIT_KD                ( 1.5f)  /* C/F (1:1 侧摆) MIT 阻尼 */
+#endif
 #define MOTOR_MIT_TORQUE             ( 0.0f)  /* MIT 前馈扭矩，Nm */
 #define MOTOR_CONTROL_MODE_INDEX     (11U)
 #define MOTOR_CONTROL_MODE_MIT       ( 2U)
@@ -279,6 +290,8 @@ typedef struct
   float command_position_rad;            /* 输出轴位置参考，封包时换算倍率和方向 */
   float command_velocity_rad_s;          /* 输出轴速度参考，供 Watch 观察 */
   float position_speed_rad_s;            /* 位置模式输出轴速度上限 */
+  float mit_kp;                          /* 电机侧 MIT 位置刚度，Nm/rad */
+  float mit_kd;                          /* 电机侧 MIT 速度阻尼，Nm/(rad/s) */
   uint32_t next_enable_retry_tick;       /* CAN 超时故障允许再次清错的时刻 */
   uint32_t recovery_enable_tick;         /* 清错后允许重新使能的时刻 */
   uint8_t recovery_enable_pending;       /* 已清错，正在等待重新使能 */
@@ -301,6 +314,8 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .position_min_deg = MOTOR1_POSITION_MIN_DEG,
     .position_max_deg = MOTOR1_POSITION_MAX_DEG,
     .position_speed_rad_s = MOTOR1_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
+    .mit_kp = MOTOR1_MIT_KP,
+    .mit_kd = MOTOR1_MIT_KD,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
     .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
@@ -314,6 +329,8 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .position_min_deg = MOTOR2_POSITION_MIN_DEG,
     .position_max_deg = MOTOR2_POSITION_MAX_DEG,
     .position_speed_rad_s = MOTOR2_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
+    .mit_kp = MOTOR2_MIT_KP,
+    .mit_kd = MOTOR2_MIT_KD,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
     .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
@@ -326,6 +343,8 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .position_min_deg = MOTOR3_POSITION_MIN_DEG,
     .position_max_deg = MOTOR3_POSITION_MAX_DEG,
     .position_speed_rad_s = MOTOR3_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
+    .mit_kp = MOTOR3_MIT_KP,
+    .mit_kd = MOTOR3_MIT_KD,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
     .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
@@ -338,6 +357,8 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .position_min_deg = MOTOR4_POSITION_MIN_DEG,
     .position_max_deg = MOTOR4_POSITION_MAX_DEG,
     .position_speed_rad_s = MOTOR4_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
+    .mit_kp = MOTOR1_MIT_KP,
+    .mit_kd = MOTOR1_MIT_KD,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
     .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
@@ -350,6 +371,8 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .position_min_deg = MOTOR5_POSITION_MIN_DEG,
     .position_max_deg = MOTOR5_POSITION_MAX_DEG,
     .position_speed_rad_s = MOTOR5_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
+    .mit_kp = MOTOR2_MIT_KP,
+    .mit_kd = MOTOR2_MIT_KD,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
     .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
@@ -362,6 +385,8 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .position_min_deg = MOTOR6_POSITION_MIN_DEG,
     .position_max_deg = MOTOR6_POSITION_MAX_DEG,
     .position_speed_rad_s = MOTOR6_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
+    .mit_kp = MOTOR3_MIT_KP,
+    .mit_kd = MOTOR3_MIT_KD,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
     .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
@@ -448,7 +473,9 @@ static void Motorevo_ProcessFeedbackFrame(const FDCAN_RxHeaderTypeDef *header,
 static void Motorevo_DelayWithFeedback(uint32_t delay_ms);
 static void Motorevo_RunControlCycle(uint32_t now);
 static void Motorevo_ResetPositionReference(MotorState_t *motor);
+#if DOGH7_MOTOR1_CALIBRATION
 static void Motorevo_StepPositionReference(MotorState_t *motor, float dt);
+#endif
 static void Motorevo_RunMotorControl(MotorState_t *motor,
                                      uint32_t now,
                                      float position_dt,
@@ -1120,6 +1147,7 @@ static void Motorevo_ResetPositionReference(MotorState_t *motor)
   motor->command_velocity_rad_s = 0.0f;
 }
 
+#if DOGH7_MOTOR1_CALIBRATION
 static void Motorevo_StepPositionReference(MotorState_t *motor, float dt)
 {
   float speed = Motorevo_Clamp(motor->position_speed_rad_s, 0.0f,
@@ -1148,6 +1176,7 @@ static void Motorevo_StepPositionReference(MotorState_t *motor, float dt)
     /* Reference reached the endpoint: hold it with zero velocity reference. */
   }
 }
+#endif
 
 static void Motorevo_RunMotorControl(MotorState_t *motor,
                                      uint32_t now,
@@ -1217,8 +1246,14 @@ static void Motorevo_RunMotorControl(MotorState_t *motor,
 
   if (velocity_mode == 0U)
   {
+#if DOGH7_MOTOR1_CALIBRATION
     Motorevo_StepPositionReference(motor, position_dt);
     velocity_ref_rad_s = motor->command_velocity_rad_s;
+#else
+    /* 六电机位置模式采用直接 MIT PD 控制：直接输出限幅后的目标角度，速度前馈为 0。 */
+    motor->command_position_rad = motor->target_position_rad;
+    velocity_ref_rad_s = 0.0f;
+#endif
   }
   else
   {
@@ -1268,7 +1303,7 @@ static void Motorevo_RunMotorControl(MotorState_t *motor,
     bounds = &recovery_bounds;
   }
   Motorevo_PackMit(motor->command_position_rad, velocity_ref_rad_s,
-                   MOTOR_MIT_KP, MOTOR_MIT_KD, MOTOR_MIT_TORQUE, bounds, data);
+                   motor->mit_kp, motor->mit_kd, MOTOR_MIT_TORQUE, bounds, data);
 }
 
 static int Motorevo_PositionOutsideLimits(const MotorState_t *motor)
@@ -2055,11 +2090,16 @@ static void Motorevo_ApplyUsbCommand(const MotorCommand *command, uint32_t now)
       max_value = MOTOR_VELOCITY_LIMIT_RAD_S / motor_states[i].gear_ratio;
       min_value = -max_value;
     }
+#if DOGH7_MOTOR1_CALIBRATION
     if (!(values[i] >= min_value && values[i] <= max_value) ||
         (command->kind == MOTOR_COMMAND_POSITION &&
          !(command->speeds_rad_s[i] > 0.0f &&
            command->speeds_rad_s[i] <= MOTOR_VELOCITY_LIMIT_RAD_S / motor_states[i].gear_ratio)))
     { Motorevo_UsbError("ERR RANGE\r\n"); return; }
+#else
+    if (!(values[i] >= min_value && values[i] <= max_value))
+    { Motorevo_UsbError("ERR RANGE\r\n"); return; }
+#endif
   }
   if (!Motorevo_HasFreshFeedback(now))
   { Motorevo_UsbError("ERR FEEDBACK\r\n"); return; }
@@ -2095,7 +2135,12 @@ static void Motorevo_ApplyUsbCommand(const MotorCommand *command, uint32_t now)
     {
       motor->target_position_deg = values[i];
       motor->target_position_rad = values[i] * MOTOR_DEG_TO_RAD;
+#if DOGH7_MOTOR1_CALIBRATION
       motor->position_speed_rad_s = command->speeds_rad_s[i];
+#else
+      motor->command_position_rad = motor->target_position_rad;
+      motor->command_velocity_rad_s = 0.0f;
+#endif
     }
   }
 #if DOGH7_MOTOR1_CALIBRATION
