@@ -10,29 +10,43 @@
 #include <stdio.h>
 #include <string.h>
 
-static FDCAN_TypeDef fdcan_registers;
+static FDCAN_TypeDef fdcan_registers, fdcan2_registers;
 static FDCAN_HandleTypeDef hfdcan1 = {&fdcan_registers};
+#if !DOGH7_MOTOR1_CALIBRATION
+static FDCAN_HandleTypeDef hfdcan2 = {&fdcan2_registers};
+#endif
 static unsigned zero_frame_count, zero_abort_count;
+static uint8_t zero_frame_bus;
 static uint16_t zero_frame_id;
 static uint8_t zero_frame_data[8], zero_tx_pending;
 static HAL_StatusTypeDef zero_queue_status;
 
-static HAL_StatusTypeDef Motorevo_Send8(uint16_t id, const uint8_t data[8])
+static HAL_StatusTypeDef Motorevo_Send8(uint8_t bus, uint16_t id, const uint8_t data[8])
 {
   if (zero_queue_status != HAL_OK) return zero_queue_status;
   zero_frame_count++;
+  zero_frame_bus = bus;
   zero_frame_id = id;
   memcpy(zero_frame_data, data, sizeof(zero_frame_data));
   zero_tx_pending = 1U;
-  fdcan_registers.TXBTO = 0U;
+  if (bus == 1U) fdcan2_registers.TXBTO = 0U;
+  else fdcan_registers.TXBTO = 0U;
   return HAL_OK;
 }
+static int is_valid_can_handle(const FDCAN_HandleTypeDef *handle)
+{
+#if DOGH7_MOTOR1_CALIBRATION
+  return handle == &hfdcan1;
+#else
+  return handle == &hfdcan1 || handle == &hfdcan2;
+#endif
+}
 static uint32_t HAL_FDCAN_GetLatestTxFifoQRequestBuffer(const FDCAN_HandleTypeDef *handle)
-{ assert(handle == &hfdcan1); return 1U; }
+{ assert(is_valid_can_handle(handle)); return 1U; }
 static uint32_t HAL_FDCAN_IsTxBufferMessagePending(const FDCAN_HandleTypeDef *handle, uint32_t buffer)
-{ assert(handle == &hfdcan1 && buffer == 1U); return zero_tx_pending; }
+{ assert(is_valid_can_handle(handle) && buffer == 1U); return zero_tx_pending; }
 static HAL_StatusTypeDef HAL_FDCAN_AbortTxRequest(FDCAN_HandleTypeDef *handle, uint32_t buffer)
-{ assert(handle == &hfdcan1 && buffer == 1U); zero_abort_count++; zero_tx_pending = 0U; return HAL_OK; }
+{ assert(is_valid_can_handle(handle) && buffer == 1U); zero_abort_count++; zero_tx_pending = 0U; return HAL_OK; }
 
 #include "usb_motor_under_test.inc"
 

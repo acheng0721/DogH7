@@ -13,16 +13,18 @@ typedef enum { MOTOR_COMMAND_POSITION, MOTOR_COMMAND_VELOCITY,
 #if DOGH7_MOTOR1_CALIBRATION
 #define MOTOR_COMMAND_AXIS_COUNT (1U)
 #else
-#define MOTOR_COMMAND_AXIS_COUNT (6U)
+#define MOTOR_COMMAND_AXIS_COUNT (12U)
 #endif
+#define MOTOR_COMMAND_AXIS_LABELS "ABCDEFabcdef"
 typedef struct {
   MotorCommandKind kind;
   uint8_t axis;
+  uint8_t has_speed; /* Position mode: 0 = MIT pure PD, 1 = constant-speed ramp. */
   float values[MOTOR_COMMAND_AXIS_COUNT];
   float speeds_rad_s[MOTOR_COMMAND_AXIS_COUNT];
   float home_contact_nm, home_abort_nm, home_travel_deg;
 } MotorCommand;
-#define MOTOR_COMMAND_FRAME_CAPACITY (256U) /* Up to 255 bytes before Z. */
+#define MOTOR_COMMAND_FRAME_CAPACITY (512U) /* Up to 511 bytes before Z. */
 typedef struct { char data[MOTOR_COMMAND_FRAME_CAPACITY]; uint16_t length; uint8_t discard; } MotorCommandParser;
 typedef enum { MOTOR_PARSE_NONE, MOTOR_PARSE_READY, MOTOR_PARSE_ERROR } MotorParseResult;
 

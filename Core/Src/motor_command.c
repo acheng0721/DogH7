@@ -37,13 +37,23 @@ static int decimal(const char **cursor, float *output)
   return 1;
 }
 
+static int axis_index(char label)
+{
+  if (label >= 'A' && label <= 'F') return (int)(label - 'A');
+  if (label >= 'a' && label <= 'f') return 6 + (int)(label - 'a');
+  return -1;
+}
+
 static int parse(const char *data, MotorCommand *command)
 {
+  static const char labels[] = MOTOR_COMMAND_AXIS_LABELS;
   MotorCommand result = {0};
-  if (strncmp(data, "ZERO", 4) == 0 && data[4] >= 'A' && data[4] <= 'F' && data[5] == '\0')
+  if (strncmp(data, "ZERO", 4) == 0 && data[4] != '\0' && data[5] == '\0')
   {
+    int axis = axis_index(data[4]);
+    if (axis < 0) return 0;
     result.kind = MOTOR_COMMAND_SET_DRIVE_ZERO;
-    result.axis = (uint8_t)(data[4] - 'A');
+    result.axis = (uint8_t)axis;
   }
   else
 #if DOGH7_MOTOR1_CALIBRATION
@@ -70,8 +80,17 @@ static int parse(const char *data, MotorCommand *command)
     result.kind = MOTOR_COMMAND_POSITION;
     for (uint8_t i = 0U; i < MOTOR_COMMAND_AXIS_COUNT; i++)
     {
-      if (*p++ != (char)('A' + i) || *p++ != 'L' || !decimal(&p, &result.values[i]) ||
-          *p++ != 'V' || !decimal(&p, &result.speeds_rad_s[i])) return 0;
+      if (*p++ != labels[i] || *p++ != 'L' || !decimal(&p, &result.values[i])) return 0;
+#if DOGH7_MOTOR1_CALIBRATION
+      result.has_speed = 1U;
+      if (*p++ != 'V' || !decimal(&p, &result.speeds_rad_s[i])) return 0;
+#else
+      if (i == 0U) result.has_speed = (*p == 'V') ? 1U : 0U;
+      if (result.has_speed != 0U)
+      {
+        if (*p++ != 'V' || !decimal(&p, &result.speeds_rad_s[i])) return 0;
+      }
+#endif
     }
     if (*p != '\0') return 0;
   }
@@ -80,7 +99,7 @@ static int parse(const char *data, MotorCommand *command)
     const char *p = data + 1;
     result.kind = MOTOR_COMMAND_VELOCITY;
     for (uint8_t i = 0U; i < MOTOR_COMMAND_AXIS_COUNT; i++)
-      if (*p++ != (char)('A' + i) || !decimal(&p, &result.values[i])) return 0;
+      if (*p++ != labels[i] || !decimal(&p, &result.values[i])) return 0;
     if (*p != '\0') return 0;
   }
   else return 0;

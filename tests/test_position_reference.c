@@ -1,6 +1,7 @@
 /* Exercise the actual constant-speed position reference and MIT packing. */
 #include "main.h"
 #include "motor_command.h"
+#include "motor_homing.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -24,6 +25,7 @@ static MotorState_t axis(unsigned index, float start, float target)
   motor.command_position_rad = start * MOTOR_DEG_TO_RAD;
   motor.target_position_rad = target * MOTOR_DEG_TO_RAD;
   motor.velocity_mode = 0;
+  motor.position_speed_mode = 1;
   Motorevo_ResetPositionReference(&motor);
   return motor;
 }

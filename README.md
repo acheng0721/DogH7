@@ -101,6 +101,33 @@ USB CDC 串口（0483:5740）的 udev 规则。请使用普通用户执行，
 本机已安装上述 udev 规则，当前用户已属于 `plugdev` 组。
 电脑识别 ST-Link 并不代表 SWD 已连通；请使用连接检查任务确认芯片是否能被识别。
 
+### DAP-WL-ESP 远程无线烧录
+
+工程同时保留 ST-Link 配置并新增 CMSIS-DAP 配置 `openocd-dap.cfg`（默认 1 MHz SWD，不要求连接 NRST）。
+接线方式：将 DAP-WL-ESP 目标端接到开发板 `SWDIO → PA13`、`SWCLK → PA14`、`GND → GND`（按模块要求连接 `3.3V` 电平参考）。
+
+1. **方式一：配对 USB 接收器模式**（电脑端插无线接收器 Dongle）
+   - 插上接收器并确保两端已无线配对，直接执行下方烧录命令即可。
+2. **方式二：Wi-Fi + USBIP 远程挂载模式**（单模块接入同一 Wi-Fi 局域网）
+   - 先挂载远端无线 DAP 为本机虚拟 USB CMSIS-DAP（首次需要 `sudo` 密码加载 `vhci-hcd`）：
+     ```bash
+     ./scripts/dap-connect.sh <DAP的IP或dap.local>
+     ./scripts/dap-connect.sh --status    # 查看挂载状态与 lsusb
+     ./scripts/dap-connect.sh --detach    # 用完后断开挂载
+     ```
+
+连接就绪后，使用以下命令检查连接并远程烧录：
+
+```bash
+./scripts/flash-dap.sh --check             # 检查无线 SWD 是否识别到 STM32H743
+./scripts/flash-dap.sh                     # 编译并烧录 Debug 固件
+./scripts/flash-dap.sh Release             # 编译并烧录 Release 固件
+DAP_SWD_KHZ=500 ./scripts/flash-dap.sh     # Wi-Fi 干扰较大时可降低 SWD 速率
+```
+
+若遇到 USB/HID 权限不足，执行一次 `./scripts/setup-usb.sh` 更新 `70-dogh7-usb.rules` 后重新插拔或重新挂载。
+在 VS Code 中也可直接运行任务 `Check DAP-WL-ESP connection` / `Flash with DAP-WL-ESP (OpenOCD)`，或按 `F5` 选择 `USB Motor control with DAP-WL-ESP` / `Debug with DAP-WL-ESP`。
+
 ## VS Code
 
 工程已配置 CMake Tools、C/C++ 和 Cortex-Debug，并提供扩展推荐。
@@ -160,38 +187,48 @@ W5500 功能已移除：SPI1、PA5 / PA6 / PA7、PB0 / PB1 均已从 `DogH7.ioc`
 
 ## 电机代码与坐标
 
-`Debug` / `Release` 已接入 USB 六电机控制；`Echo` 仍只原样回显。
-4、5、6 号分别沿用 1、2、3 号的减速比和 MIT 参数，4、5 号方向分别与 1、2 号相反。
+`Debug` / `Release` 已接入双路 CAN FD（FDCAN1 + FDCAN2）USB 12 电机控制；`Echo` 仍只原样回显。
+- **FDCAN1（PD0 RX / PD1 TX）**：控制前腿 6 台电机，总线上 CAN ID 为 `1～6`，对应协议轴 `A～C`（左前腿 1～3）、`D～F`（右前腿 4～6），反馈上报 `id=1～6`。
+- **FDCAN2（PB12 RX / PB13 TX）**：控制后腿 6 台电机，总线上 CAN ID 同样设为 `1～6`（走 `0x20` 广播帧），对应协议轴 `a～c`（左后腿 7～9）、`d～f`（右后腿 10～12），反馈上报统一映射为 `id=7～12`。
+后腿 `a～c`、`d～f` 分别沿用左前腿 `A～C`、右前腿 `D～F` 的减速比、方向系数、限位和 MIT 增益。
 首条有效运动命令前不会自动回零。
 
-| 电机 / CAN ID | 输出轴限位 | 外接减速比 | 方向系数 | 输出轴速度上限 |
-| --- | --- | --- | --- | --- |
-| A / 1 | 0～90° | 3 | +1 | 1 rad/s |
-| D / 4 | 0～90° | 3 | −1 | 1 rad/s |
-| B / 2 | 0～90° | 1 | −1 | 3 rad/s |
-| E / 5 | 0～90° | 1 | +1 | 3 rad/s |
-| C / 3、F / 6 | −35～35° | 1 | −1 | 3 rad/s |
+| 电机 / 腿部 / 总线与节点 ID | 上报 ID | 输出轴限位 | 外接减速比 | 方向系数 | 输出轴速度上限 |
+| --- | --- | --- | --- | --- | --- |
+| A / 左前膝 / FDCAN1 ID=1 | 1 | 0～90° | 3 | +1 | 1 rad/s |
+| B / 左前髋俯仰 / FDCAN1 ID=2 | 2 | 0～90° | 1 | −1 | 3 rad/s |
+| C / 左前髋侧摆 / FDCAN1 ID=3 | 3 | −35～35° | 1 | −1 | 3 rad/s |
+| D / 右前膝 / FDCAN1 ID=4 | 4 | 0～90° | 3 | −1 | 1 rad/s |
+| E / 右前髋俯仰 / FDCAN1 ID=5 | 5 | 0～90° | 1 | +1 | 3 rad/s |
+| F / 右前髋侧摆 / FDCAN1 ID=6 | 6 | −35～35° | 1 | −1 | 3 rad/s |
+| a / 左后膝 / FDCAN2 ID=1 | 7 | 0～90° | 3 | +1 | 1 rad/s |
+| b / 左后髋俯仰 / FDCAN2 ID=2 | 8 | 0～90° | 1 | −1 | 3 rad/s |
+| c / 左后髋侧摆 / FDCAN2 ID=3 | 9 | −35～35° | 1 | −1 | 3 rad/s |
+| d / 右后膝 / FDCAN2 ID=4 | 10 | 0～90° | 3 | −1 | 1 rad/s |
+| e / 右后髋俯仰 / FDCAN2 ID=5 | 11 | 0～90° | 1 | +1 | 3 rad/s |
+| f / 右后髋侧摆 / FDCAN2 ID=6 | 12 | −35～35° | 1 | −1 | 3 rad/s |
 
 角度为输出轴度数，速度为输出轴 rad/s。机械零位沿用电机保存的零位。
-方向系数及减速比在 `Core/Src/main.c` 中配置，4/5/6 对应引用 1/2/3 的参数，4、5 号方向取反。
+方向系数及减速比在 `Core/Src/main.c` 中配置。
 输出轴角度 = 电机角度 × 方向系数 ÷ 外接减速比。
 
 | USB 命令 | 含义 |
 | --- | --- |
-| `AL30V0.3BL30V0.3CL30V0.3DL30V0.3EL30V0.3FL30V0.3Z` | 六轴以各自指定速度到 30°，到位后保持 |
-| `VA0.3B0.3C0.3D0.3E0.3F0.3Z` | 六轴以 +0.3 rad/s 持续运动到各自上限 |
+| `AL30BL30CL30DL30EL30FL30aL30bL30cL30dL30eL30fL30Z` | **MIT 纯 PD 角度控制**：12 轴直接下发目标角度（速度前馈为 0） |
+| `AL30V0.3BL30V0.3CL30V0.3DL30V0.3EL30V0.3FL30V0.3aL30V0.3bL30V0.3cL30V0.3dL30V0.3eL30V0.3fL30V0.3Z` | **位置+速度控制**：12 轴按各自指定速度匀速推进到目标角度，到位后保持 |
+| `VA0.3B0.3C0.3D0.3E0.3F0.3a0.3b0.3c0.3d0.3e0.3f0.3Z` | **速度控制**：12 轴以指定有符号速度持续运动到各自限位 |
 | `SZ` | 停止全部轨迹并保持位置，不失能 |
-| `QZ` | 查询六台电机的完整反馈 |
-| `ZEROA` ～ `ZEROF` | 将对应的 1～6 号电机当前位置设为零位，写入该电机的 Flash |
+| `QZ` | 查询 12 台电机的完整反馈（`A(id=1)`～`f(id=12)`） |
+| `ZEROA` ～ `ZEROF`、`ZEROa` ～ `ZEROf` | 将对应电机当前位置设为零位，写入该电机的 Flash |
 
-位置＋速度按 A～F 顺序填写，每路为 `<轴>L<角度>V<速度>`，最后用 **Z** 结束。
-**E 现在表示 5 号电机，不再作为结束符；旧三电机协议和 SE/QE 不再接受。**
-所有运动指令必须带齐六轴，参数全部通过后才一起更新。
-想只动一台时，其他轴填写要保持的目标角度及正速度。
+位置控制同时支持无 `V`（MIT 纯 PD 直发）和带 `V`（匀速斜坡推进）两种格式，按 `A B C D E F a b c d e f` 顺序带齐 12 轴，最后用 **Z** 结束（单条命令内不可混用带 `V` 与不带 `V`）。
+**E 表示 5 号电机，不再作为结束符；旧三电机/六电机协议不再接受。**
+所有运动指令必须带齐 12 轴，参数全部通过后才一起更新。
+想只动某一台时，其他轴填写各自要保持的目标角度。
 
 ```text
-AL0V0.3BL0V0.3CL0V0.3DL0V0.3EL0V0.3FL0V0.3Z
-AL60V0.3BL60V0.3CL-20V0.3DL60V0.3EL60V0.3FL-20V0.3Z
+AL0BL0CL0DL0EL0FL0aL0bL0cL0dL0eL0fL0Z
+AL30V0.3BL30V0.3CL30V0.3DL30V0.3EL30V0.3FL30V0.3aL30V0.3bL30V0.3cL30V0.3dL30V0.3eL30V0.3fL30V0.3Z
 ```
 
 位置速度必须为正数，运动方向由当前位置参考与目标决定。零速度、负速度、越界参数整条拒绝。
