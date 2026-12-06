@@ -62,15 +62,16 @@ static void step(MotorState_t *motor, unsigned milliseconds)
   float expected = motor->command_velocity_rad_s * motor->gear_ratio * motor->direction;
   assert(fabsf(velocity - expected) < .005f);
   float position = Motorevo_UnmapU16((frame[0] << 8) | frame[1], -12.5f, 12.5f);
-  position = position / motor->gear_ratio * motor->direction;
+  position = position / motor->gear_ratio * motor->direction +
+             motor->drive_zero_angle_deg * MOTOR_DEG_TO_RAD;
   assert(position >= motor->position_min_deg * MOTOR_DEG_TO_RAD &&
          position <= (motor->position_max_deg * MOTOR_DEG_TO_RAD));
 }
 
 static void test_direct_pd_move(unsigned index, int reverse)
 {
-  float lower = index % 3 == 2 ? -35 : 0;
-  float upper = index % 3 == 2 ? 35 : 90;
+  float lower = index % 3 == 0 ? -30 : (index % 3 == 1 ? -90 : -35);
+  float upper = index % 3 == 0 ? 60 : (index % 3 == 1 ? 0 : 35);
   MotorState_t motor = axis(index, reverse ? upper : lower, reverse ? lower : upper, 0.0f, 0U);
   step(&motor, 5);
   near(motor.command_position_rad, motor.target_position_rad);
@@ -82,8 +83,8 @@ static void test_direct_pd_move(unsigned index, int reverse)
 
 static void test_speed_ramp_move(unsigned index, int reverse, float speed, unsigned duration)
 {
-  float lower = index % 3 == 2 ? -35 : 0;
-  float upper = index % 3 == 2 ? 35 : 90;
+  float lower = index % 3 == 0 ? -30 : (index % 3 == 1 ? -90 : -35);
+  float upper = index % 3 == 0 ? 60 : (index % 3 == 1 ? 0 : 35);
   MotorState_t motor = axis(index, reverse ? upper : lower, reverse ? lower : upper, speed, 1U);
   float sign = reverse ? -1 : 1;
   float origin = motor.command_position_rad;
@@ -105,14 +106,14 @@ static void test_speed_ramp_move(unsigned index, int reverse, float speed, unsig
 
 static void test_retarget_and_velocity_mode(unsigned index)
 {
-  MotorState_t motor = axis(index, 0, 30, 0.0f, 0U);
+  MotorState_t motor = axis(index, -30, -10, 0.0f, 0U);
   step(&motor, 5);
-  near(motor.command_position_rad, 30 * MOTOR_DEG_TO_RAD);
+  near(motor.command_position_rad, -10 * MOTOR_DEG_TO_RAD);
   near(motor.command_velocity_rad_s, 0.0f);
 
-  motor.target_position_rad = 10 * MOTOR_DEG_TO_RAD;
+  motor.target_position_rad = -20 * MOTOR_DEG_TO_RAD;
   step(&motor, 5);
-  near(motor.command_position_rad, 10 * MOTOR_DEG_TO_RAD);
+  near(motor.command_position_rad, -20 * MOTOR_DEG_TO_RAD);
   near(motor.command_velocity_rad_s, 0.0f);
 
   motor.target_position_rad = 120 * MOTOR_DEG_TO_RAD;
@@ -120,11 +121,11 @@ static void test_retarget_and_velocity_mode(unsigned index)
   near(motor.command_position_rad, motor.position_max_deg * MOTOR_DEG_TO_RAD);
   near(motor.command_velocity_rad_s, 0.0f);
 
-  motor = axis(index, 0, 0, 0.1f, 0U);
+  motor = axis(index, -30, -30, 0.1f, 0U);
   motor.velocity_mode = 1;
   motor.velocity_command_rad_s = 1;
   step(&motor, 5);
-  near(motor.command_position_rad, .005f);
+  near(motor.command_position_rad, -30 * MOTOR_DEG_TO_RAD + .005f);
   near(motor.command_velocity_rad_s, 1.0f);
 }
 

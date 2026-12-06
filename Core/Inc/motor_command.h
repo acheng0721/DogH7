@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 typedef enum { MOTOR_COMMAND_POSITION, MOTOR_COMMAND_VELOCITY,
+               MOTOR_COMMAND_SINGLE_VELOCITY,
                MOTOR_COMMAND_STOP, MOTOR_COMMAND_QUERY,
                MOTOR_COMMAND_SET_ZERO, MOTOR_COMMAND_HOME,
                MOTOR_COMMAND_SET_DRIVE_ZERO } MotorCommandKind;

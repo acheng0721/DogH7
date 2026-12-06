@@ -13,10 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from usb_motor import AXES, MAX_COMMAND_LENGTH, POSITION_LIMITS, validate
 
-POSITION_PD = "AL30BL30CL30DL30EL30FL30aL30bL30cL30dL30eL30fL30Z"
+POSITION_PD = "AL-20BL-20CL-20DL-20EL-20FL-20aL-20bL-20cL-20dL-20eL-20fL-20Z"
 POSITION_SPEED = (
-    "AL30V0.3BL30V0.3CL30V0.3DL30V0.3EL30V0.3FL30V0.3"
-    "aL30V0.3bL30V0.3cL30V0.3dL30V0.3eL30V0.3fL30V0.3Z"
+    "AL-20V0.3BL-20V0.3CL-20V0.3DL-20V0.3EL-20V0.3FL-20V0.3"
+    "aL-20V0.3bL-20V0.3cL-20V0.3dL-20V0.3eL-20V0.3fL-20V0.3Z"
 )
 VELOCITY = "VA0.3B0.3C0.3D0.3E0.3F0.3a0.3b0.3c0.3d0.3e0.3f0.3Z"
 
@@ -32,8 +32,8 @@ def position_speed(angles, speeds=(.3,) * 12):
 class UsbMotorToolTest(unittest.TestCase):
     def test_validation(self):
         for command in (POSITION_PD, POSITION_SPEED, position_pd([0] * 12),
-                        position_pd([90, 90, -35, 90, 90, 35] * 2),
-                        position_speed([90, 90, -35, 90, 90, 35] * 2, [1, 3, 3, 1, 3, 3] * 2),
+                        position_pd([-30, -90, -35, 60, 0, 35] * 2),
+                        position_speed([-30, -90, -35, 60, 0, 35] * 2, [1, 3, 3, 1, 3, 3] * 2),
                         "VA-1B3C3D1E-3F-3a1b-3c3d-1e3f-3Z",
                         "VA0B0C0D0E0F0a0b0c0d0e0f0Z", "SZ", "QZ"):
             self.assertEqual(validate(command), command)
@@ -58,29 +58,29 @@ class UsbMotorToolTest(unittest.TestCase):
                 command = "V" + "".join(f"{a}{v}" for a, v in zip(AXES, speeds)) + "Z"
                 with self.assertRaises(ValueError):
                     validate(command)
-        for command in (POSITION_PD.replace("AL30", "ALnan", 1),
-                        POSITION_PD.replace("AL30", "AL1e-2", 1),
-                        POSITION_PD.replace("AL30", "ALinf", 1),
-                        "AL30BL30CL30DL30EL30FL30Z",
-                        "AL30V0.3BL30V0.3CL30V0.3DL30V0.3EL30V0.3FL30V0.3Z",
-                        "AL30BL30CL30E", "LA30B30C30E", "SE", "QE"):
+        for command in (POSITION_PD.replace("AL-20", "ALnan", 1),
+                        POSITION_PD.replace("AL-20", "AL1e-2", 1),
+                        POSITION_PD.replace("AL-20", "ALinf", 1),
+                        "AL-20BL-20CL-20DL-20EL-20FL-20Z",
+                        "AL-20V0.3BL-20V0.3CL-20V0.3DL-20V0.3EL-20V0.3FL-20V0.3Z",
+                        "AL-20BL-20CL-20E", "LA-20B-20C-20E", "SE", "QE"):
             with self.assertRaises(ValueError):
                 validate(command)
 
     def test_new_protocol_requires_complete_ordered_axes(self):
         for command in (POSITION_PD[:POSITION_PD.index("fL")] + "Z",
                         POSITION_PD.replace("dL", "aL"),
-                        POSITION_PD.replace("dL30eL30", "eL30dL30"),
-                        POSITION_PD.replace("cL30", "cL30V0.3"),
-                        POSITION_SPEED.replace("cL30V0.3", "cL30"),
-                        POSITION_PD.replace("AL30", "LA30"),
+                        POSITION_PD.replace("dL-20eL-20", "eL-20dL-20"),
+                        POSITION_PD.replace("cL-20", "cL-20V0.3"),
+                        POSITION_SPEED.replace("cL-20V0.3", "cL-20"),
+                        POSITION_PD.replace("AL-20", "LA-20"),
                         POSITION_PD[:-1] + "E", POSITION_PD[:-1], POSITION_PD + "x",
                         "VA0B0C0D0E0F0Z", "VA0B0C0D0E0F0a0b0c0d0f0e0Z"):
             with self.assertRaises(ValueError):
                 validate(command)
 
     def test_frame_length(self):
-        command = POSITION_SPEED.replace("AL30", "AL" + "0" * (MAX_COMMAND_LENGTH - len(POSITION_SPEED)) + "30", 1)
+        command = POSITION_SPEED.replace("AL-20", "AL-" + "0" * (MAX_COMMAND_LENGTH - len(POSITION_SPEED)) + "20", 1)
         self.assertEqual(len(command), MAX_COMMAND_LENGTH)
         self.assertEqual(validate(command), command)
         with self.assertRaises(ValueError):

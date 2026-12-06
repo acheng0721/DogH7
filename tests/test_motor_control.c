@@ -97,7 +97,7 @@ static void test_twelve_motor_dual_can(void)
       assert(!memcmp(transmitted[bus] + slot * 8, neutral, 8));
 
   motor_usb_control_started = 1;
-  const float target[12] = {10,20,-30,40,50,25, 15,25,-20,35,45,15};
+  const float target[12] = {10,-20,-30,40,-50,25, 15,-25,-20,35,-45,15};
   for (unsigned i = 0; i < MOTOR_COUNT; i++)
   {
     motor_states[i].target_position_rad = motor_states[i].command_position_rad = target[i] * MOTOR_DEG_TO_RAD;
@@ -144,6 +144,49 @@ static void test_twelve_motor_dual_can(void)
     assert(operations[MOTOR_COUNT + i] == (uint16_t)(0x4000U | (i + 1U)));
     assert(motor_states[i].fault_recovery_count == 1);
   }
+
+  /* Over-torque trip: A/D/a/d > 3 Nm, all other motors > 5 Nm stop all 12 motors immediately. */
+  for (unsigned i = 0; i < MOTOR_COUNT; i++)
+  {
+    float expected_limit = (i % 3U == 0U) ? 3.0f : 5.0f;
+    assert(motor_states[i].torque_limit_nm == expected_limit);
+    motor_usb_control_started = 1U;
+    motor_usb_motion_active = 1U;
+    motor_usb_torque_latched = 0U;
+    motor_usb_torque_report_pending = 0U;
+    motor_usb_torque_trip_axis = '\0';
+    for (unsigned j = 0; j < MOTOR_COUNT; j++)
+    {
+      motor_states[j].feedback_seen = 1U;
+      motor_states[j].last_feedback_tick = tick;
+      motor_states[j].feedback_position_rad = -20.0f * MOTOR_DEG_TO_RAD;
+      motor_states[j].feedback_torque_nm = 0.5f;
+      motor_states[j].control_output_suspended = 0U;
+      motor_states[j].command_position_rad = motor_states[j].target_position_rad = -20.0f * MOTOR_DEG_TO_RAD;
+      motor_states[j].velocity_mode = 0U;
+      motor_states[j].position_speed_mode = 0U;
+    }
+    /* Just under threshold must NOT trip. */
+    motor_states[i].feedback_torque_nm = -(expected_limit - 0.05f);
+    Motorevo_RunControlCycle(tick + 5);
+    assert(motor_usb_control_started == 1U && motor_usb_torque_latched == 0U);
+    assert(memcmp(transmitted[motor_states[i].bus] + (motor_states[i].id - 1U) * 8U, neutral, 8) != 0);
+
+    /* Just over threshold must immediately stop ALL 12 motors on BOTH buses with neutral MIT frames. */
+    motor_states[i].feedback_torque_nm = (i % 2U == 0U ? 1.0f : -1.0f) * (expected_limit + 0.05f);
+    Motorevo_RunControlCycle(tick + 10);
+    assert(motor_usb_control_started == 0U && motor_usb_motion_active == 0U);
+    assert(motor_usb_torque_latched == 1U && motor_usb_torque_report_pending == 1U);
+    assert(motor_usb_torque_trip_axis == motor_states[i].axis_label);
+    for (unsigned bus = 0; bus < MOTOR_CAN_BUS_COUNT; bus++)
+      for (unsigned slot = 0; slot < 8; slot++)
+        assert(!memcmp(transmitted[bus] + slot * 8, neutral, 8));
+    for (unsigned j = 0; j < MOTOR_COUNT; j++)
+      assert(motor_states[j].control_output_suspended == 1U);
+  }
+  motor_usb_torque_latched = 0U;
+  motor_usb_torque_report_pending = 0U;
+  motor_usb_torque_trip_axis = '\0';
 }
 
 static float native_position(const uint8_t frame[8])
@@ -166,8 +209,8 @@ static void feedback(unsigned index, float degrees, float velocity)
 /* Exercise each physical axis across its entire interval, in all three modes and both directions. */
 static void test_axis_limit_control(void)
 {
-  const float lower[12] = {0,0,-35,0,0,-35, 0,0,-35,0,0,-35};
-  const float upper[12] = {90,90,35,90,90,35, 90,90,35,90,90,35};
+  const float lower[12] = {-30,-90,-35,-30,-90,-35, -30,-90,-35,-30,-90,-35};
+  const float upper[12] = {60,0,35,60,0,35, 60,0,35,60,0,35};
   for (unsigned i = 0; i < MOTOR_COUNT; i++)
   {
     assert(motor_states[i].position_min_deg == lower[i]);
@@ -203,7 +246,8 @@ static void test_axis_limit_control(void)
             assert(fabsf(motor.command_velocity_rad_s) < 0.00001f);
             assert(fabsf(native_velocity(frame)) < 0.003f);
           }
-          float output = native_position(frame) / motor.gear_ratio * motor.direction * MOTOR_RAD_TO_DEG;
+          float output = native_position(frame) / motor.gear_ratio * motor.direction * MOTOR_RAD_TO_DEG +
+                         motor.drive_zero_angle_deg;
           assert(output >= lower[i] && output <= upper[i]);
         }
         assert(fabsf(motor.command_position_rad - endpoint) < 0.00001f);
@@ -227,22 +271,32 @@ int main(void)
   uint8_t frames[MOTOR_COUNT][8];
   for (unsigned i = 0; i < MOTOR_COUNT; i++)
   {
+    motor_states[i].target_position_rad = motor_states[i].command_position_rad = -15.0f * MOTOR_DEG_TO_RAD;
     motor_states[i].velocity_mode = 1;
     motor_states[i].velocity_command_rad_s = 0.3f;
     Motorevo_RunMotorControl(&motor_states[i], tick, 0.005f, frames[i]);
   }
+  /* URDF-aligned directions: A/a +1(3:1), D/d -1(3:1), B/b -1, E/e +1, C/f +1, F/c -1 */
   assert(fabsf(native_velocity(frames[0]) - 0.9f) < 0.005f);
   assert(fabsf(native_velocity(frames[1]) + 0.3f) < 0.005f);
-  assert(fabsf(native_velocity(frames[2]) + 0.3f) < 0.005f);
+  assert(fabsf(native_velocity(frames[2]) - 0.3f) < 0.005f);
+  assert(fabsf(native_velocity(frames[3]) + 0.9f) < 0.005f);
+  assert(fabsf(native_velocity(frames[4]) - 0.3f) < 0.005f);
+  assert(fabsf(native_velocity(frames[5]) + 0.3f) < 0.005f);
   assert(fabsf(native_velocity(frames[6]) - 0.9f) < 0.005f);
+  assert(fabsf(native_velocity(frames[7]) + 0.3f) < 0.005f);
+  assert(fabsf(native_velocity(frames[8]) + 0.3f) < 0.005f);
   assert(fabsf(native_velocity(frames[9]) + 0.9f) < 0.005f);
+  assert(fabsf(native_velocity(frames[10]) - 0.3f) < 0.005f);
+  assert(fabsf(native_velocity(frames[11]) - 0.3f) < 0.005f);
 
+  const float sample_deg[12] = {30,-30,20, 30,-30,20, 30,-30,20, 30,-30,20};
   for (unsigned i = 0; i < MOTOR_COUNT; i++)
   {
     motor_states[i].velocity_mode = 0;
     motor_states[i].position_speed_mode = 0;
     Motorevo_ResetPositionReference(&motor_states[i]);
-    motor_states[i].target_position_rad = 30.0f * MOTOR_DEG_TO_RAD;
+    motor_states[i].target_position_rad = sample_deg[i] * MOTOR_DEG_TO_RAD;
   }
   for (unsigned step = 0; step < 10; step++)
   {
@@ -250,11 +304,19 @@ int main(void)
     for (unsigned i = 0; i < MOTOR_COUNT; i++)
       Motorevo_RunMotorControl(&motor_states[i], tick, 0.005f, frames[i]);
   }
-  assert(fabsf(native_position(frames[0]) * MOTOR_RAD_TO_DEG - 90) < 0.03f);
-  assert(fabsf(native_position(frames[1]) * MOTOR_RAD_TO_DEG + 30) < 0.03f);
-  assert(fabsf(native_position(frames[2]) * MOTOR_RAD_TO_DEG + 30) < 0.03f);
-  assert(fabsf(native_position(frames[6]) * MOTOR_RAD_TO_DEG - 90) < 0.03f);
-  assert(fabsf(native_position(frames[9]) * MOTOR_RAD_TO_DEG + 90) < 0.03f);
+  /* Knee drive zero = +60 deg -> URDF +30 deg is -30 deg from drive zero -> ±90 deg motor side. */
+  assert(fabsf(native_position(frames[0]) * MOTOR_RAD_TO_DEG + 90) < 0.03f);
+  assert(fabsf(native_position(frames[1]) * MOTOR_RAD_TO_DEG - 30) < 0.03f);
+  assert(fabsf(native_position(frames[2]) * MOTOR_RAD_TO_DEG - 20) < 0.03f);
+  assert(fabsf(native_position(frames[3]) * MOTOR_RAD_TO_DEG - 90) < 0.03f);
+  assert(fabsf(native_position(frames[4]) * MOTOR_RAD_TO_DEG + 30) < 0.03f);
+  assert(fabsf(native_position(frames[5]) * MOTOR_RAD_TO_DEG + 20) < 0.03f);
+  assert(fabsf(native_position(frames[6]) * MOTOR_RAD_TO_DEG + 90) < 0.03f);
+  assert(fabsf(native_position(frames[7]) * MOTOR_RAD_TO_DEG - 30) < 0.03f);
+  assert(fabsf(native_position(frames[8]) * MOTOR_RAD_TO_DEG + 20) < 0.03f);
+  assert(fabsf(native_position(frames[9]) * MOTOR_RAD_TO_DEG - 90) < 0.03f);
+  assert(fabsf(native_position(frames[10]) * MOTOR_RAD_TO_DEG + 30) < 0.03f);
+  assert(fabsf(native_position(frames[11]) * MOTOR_RAD_TO_DEG - 20) < 0.03f);
 
   const char *expected_labels = MOTOR_COMMAND_AXIS_LABELS;
   for (unsigned i = 0; i < MOTOR_COUNT; i++)
@@ -264,14 +326,16 @@ int main(void)
     assert(m->display_id == i + 1U);
     assert(m->bus == (i < 6U ? MOTOR_CAN_BUS_1 : MOTOR_CAN_BUS_2));
     assert(m->id == (i % 6U) + 1U);
-    feedback(i, 30 * m->gear_ratio * m->direction, 0.3f * m->gear_ratio * m->direction);
+    feedback(i, (sample_deg[i] - m->drive_zero_angle_deg) * m->gear_ratio * m->direction,
+             0.3f * m->gear_ratio * m->direction);
     assert(Motorevo_FindMotorIndex(m->bus, m->id) == (int)i);
     if (i >= 6)
     {
-      /* Rear legs a..f inherit front legs A..F parameters. */
+      /* Rear legs a..f inherit front legs A..F parameters (rear hip-roll c/f negate C/F). */
       MotorState_t *front = &motor_states[i - 6];
       assert(m->gear_ratio == front->gear_ratio);
-      assert(m->direction == front->direction);
+      assert(m->direction == (i % 3U == 2U ? -front->direction : front->direction));
+      assert(m->drive_zero_angle_deg == front->drive_zero_angle_deg);
       assert(m->position_min_deg == front->position_min_deg);
       assert(m->position_max_deg == front->position_max_deg);
       assert(m->mit_kp == front->mit_kp && m->mit_kd == front->mit_kd);
@@ -283,16 +347,26 @@ int main(void)
 
   float position_lsb_deg = (MOTOR_THETA_MAX - MOTOR_THETA_MIN) / 65535.0f * MOTOR_RAD_TO_DEG;
   for (unsigned i = 0; i < MOTOR_COUNT; i++)
-    assert(fabsf(motor_states[i].feedback_position_rad * MOTOR_RAD_TO_DEG - 30) <
+    assert(fabsf(motor_states[i].feedback_position_rad * MOTOR_RAD_TO_DEG - sample_deg[i]) <
            position_lsb_deg / motor_states[i].gear_ratio + 0.0001f);
 
+  /* Drive mechanical zero (0 deg motor-side) must report +60 deg for knees and 0 deg for hips/rolls. */
+  for (unsigned i = 0; i < MOTOR_COUNT; i++)
+  {
+    feedback(i, 0.0f, 0.0f);
+    assert(fabsf(motor_states[i].feedback_position_rad * MOTOR_RAD_TO_DEG -
+                 motor_states[i].drive_zero_angle_deg) <
+           position_lsb_deg / motor_states[i].gear_ratio + 0.0001f);
+  }
+
   for (unsigned index = 0; index < MOTOR_COUNT; index++)
-    for (int angle = -50; angle <= 110; angle += 5)
+    for (int angle = -110; angle <= 80; angle += 5)
       for (int velocity = -1; velocity <= 1; velocity++)
       {
         MotorState_t *m = &motor_states[index];
         Motorevo_PackMit(angle * MOTOR_DEG_TO_RAD, velocity * 0.5f, 30, 2, 0, m, frames[index]);
-        float output = native_position(frames[index]) / m->gear_ratio * m->direction * MOTOR_RAD_TO_DEG;
+        float output = native_position(frames[index]) / m->gear_ratio * m->direction * MOTOR_RAD_TO_DEG +
+                       m->drive_zero_angle_deg;
         assert(output >= m->position_min_deg && output <= m->position_max_deg);
         assert(fabsf(native_velocity(frames[index]) - velocity * 0.5f * m->gear_ratio * m->direction) < 0.005f);
       }

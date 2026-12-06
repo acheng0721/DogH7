@@ -74,6 +74,17 @@ static int parse(const char *data, MotorCommand *command)
   {
     result.kind = data[0] == 'S' ? MOTOR_COMMAND_STOP : MOTOR_COMMAND_QUERY;
   }
+  else if (axis_index(data[0]) >= 0 && data[1] == 'V')
+  {
+    int axis = axis_index(data[0]);
+    const char *p = data + 2;
+    float speed = 0.0f;
+    if ((uint8_t)axis >= MOTOR_COMMAND_AXIS_COUNT || !decimal(&p, &speed) || *p != '\0')
+      return 0;
+    result.kind = MOTOR_COMMAND_SINGLE_VELOCITY;
+    result.axis = (uint8_t)axis;
+    result.values[axis] = speed;
+  }
   else if (data[0] == 'A')
   {
     const char *p = data;
