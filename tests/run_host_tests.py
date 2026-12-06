@@ -45,13 +45,19 @@ with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
     ], check=True)
     subprocess.run([str(homing_binary)], check=True)
     generated = ('#include "motor_velocity_reference.h"\n' + section("PD") + section("PV")
-                 + "\n".join(map(function, names[:9]))
-                 + "\n#if DOGH7_MOTOR1_CALIBRATION\n" + function("Motorevo_StepPositionReference") + "\n#endif\n"
-                 + "\n".join(map(function, names[10:])))
+                 + "\n".join(map(function, names)))
     (directory / "motor_control_under_test.inc").write_text(generated)
-    (directory / "motor_can_under_test.inc").write_text("\n".join(map(function, [
-        "Motorevo_TryStartup", "Motorevo_RunControlCycle", "Motorevo_ServiceFaultRecovery",
-    ])))
+    bus_handle_guard = (
+        "#ifndef MOTOREVO_BUS_HANDLE_DEFINED\n"
+        "#define MOTOREVO_BUS_HANDLE_DEFINED\n"
+        + function("Motorevo_BusHandle")
+        + "\n#endif\n"
+    )
+    (directory / "motor_can_under_test.inc").write_text(
+        bus_handle_guard + "\n".join(map(function, [
+            "Motorevo_TryStartup", "Motorevo_RunControlCycle", "Motorevo_ServiceFaultRecovery",
+        ]))
+    )
     binary = directory / "test_motor_control"
     subprocess.run([
         "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
@@ -104,7 +110,7 @@ with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
     homing_functions = ["Motorevo_ReportCalibrationCanStatus", "Motorevo_HomingSample", "Motorevo_StopHomingOutput",
                         "Motorevo_CommitSoftwareZero", "Motorevo_StartHoming",
                         "Motorevo_RunHoming", "Motorevo_ReportTorque"]
-    usb_functions_text = "\n".join(map(function, usb_functions[:4]))
+    usb_functions_text = bus_handle_guard + "\n".join(map(function, usb_functions[:4]))
     usb_functions_text += "\n#if DOGH7_MOTOR1_CALIBRATION\n" + function("Motorevo_ReportHomingStatus") + "\n#endif\n"
     usb_functions_text += "\n" + "\n".join(map(function, usb_functions[4:7]))
     usb_functions_text += "\n" + function("Motorevo_ReportCommandFeedback")

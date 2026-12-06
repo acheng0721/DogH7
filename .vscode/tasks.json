@@ -88,6 +88,22 @@
             "problemMatcher": [
                 "$gcc"
             ]
+        },
+        {
+            "label": "Flash with DAP-WL-ESP (OpenOCD)",
+            "type": "process",
+            "command": "${workspaceFolder}/scripts/flash-dap.sh",
+            "args": ["Debug"],
+            "options": {"cwd": "${workspaceFolder}"},
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "Check DAP-WL-ESP connection",
+            "type": "process",
+            "command": "${workspaceFolder}/scripts/flash-dap.sh",
+            "args": ["--check"],
+            "options": {"cwd": "${workspaceFolder}"},
+            "problemMatcher": []
         }
     ]
 }

@@ -43,9 +43,9 @@
 /*
  * 工程功能概览：
  * 1. Echo 固件通过 USB CDC 原样回显，不启动电机；
- * 2. 电机固件通过 USB CDC 接收六电机指令，5 ms 周期生成 MIT 控制量；
- * 3. 六台电机的控制量放入同一个 ID=0x20、DLC=64 的 CAN FD 广播帧；
- * 4. 接收电机反馈，用于角度限位、故障诊断和 CAN 超时恢复。
+ * 2. 电机固件通过 USB CDC 接收 12 电机指令（同时支持 MIT 纯 PD 与位置+速度斜坡），5 ms 周期生成 MIT 控制量；
+ * 3. FDCAN1（A~F，前腿 1~6）与 FDCAN2（a~f，后腿 7~12，总线上 CAN ID 1~6）各自每 5 ms 发送一帧 ID=0x20、DLC=64 的 CAN FD 广播帧；
+ * 4. 接收双总线电机反馈，映射为 A(id=1)~F(id=6)、a(id=7)~f(id=12)，用于角度限位、故障诊断和 CAN 超时恢复。
  */
 
 /* USER CODE END Includes */
@@ -64,12 +64,25 @@
 /* Temporary USB debug view: 0 restores periodic calibration telemetry. */
 #define MOTOR1_CALIBRATION_DEBUG_ONLY (1U)
 #define MOTOR_COUNT                 MOTOR_COMMAND_AXIS_COUNT
+#define MOTOR_CAN_BUS_1             (0U) /* FDCAN1: 前腿 A~C(1~3), D~F(4~6) */
+#define MOTOR_CAN_BUS_2             (1U) /* FDCAN2: 后腿 a~c(7~9), d~f(10~12)，总线节点 ID 1~6 */
+#if DOGH7_MOTOR1_CALIBRATION
+#define MOTOR_CAN_BUS_COUNT         (1U)
+#else
+#define MOTOR_CAN_BUS_COUNT         (2U)
+#endif
 #define MOTOR1_ID                   (1U)
 #define MOTOR2_ID                   (2U)
 #define MOTOR3_ID                   (3U)
 #define MOTOR4_ID                   (4U)
 #define MOTOR5_ID                   (5U)
 #define MOTOR6_ID                   (6U)
+#define MOTOR7_ID                   (1U) /* FDCAN2 CAN ID=1，对外映射 id=7 (a) */
+#define MOTOR8_ID                   (2U) /* FDCAN2 CAN ID=2，对外映射 id=8 (b) */
+#define MOTOR9_ID                   (3U) /* FDCAN2 CAN ID=3，对外映射 id=9 (c) */
+#define MOTOR10_ID                  (4U) /* FDCAN2 CAN ID=4，对外映射 id=10 (d) */
+#define MOTOR11_ID                  (5U) /* FDCAN2 CAN ID=5，对外映射 id=11 (e) */
+#define MOTOR12_ID                  (6U) /* FDCAN2 CAN ID=6，对外映射 id=12 (f) */
 #define MOTOR_BROADCAST_ID          (0x20U)
 #define MOTOR_BROADCAST_FRAME_SIZE  (64U)
 
@@ -148,18 +161,52 @@
 #define MOTOR6_POSITION_MIN_DEG        MOTOR3_POSITION_MIN_DEG
 #define MOTOR6_POSITION_MAX_DEG        MOTOR3_POSITION_MAX_DEG
 #define MOTOR6_POSITION_SPEED_DEG_S    MOTOR3_POSITION_SPEED_DEG_S
-#define MOTOR_MIT_KP                 (30.0f)  /* 默认 MIT 位置刚度，Nm/rad */
-#define MOTOR_MIT_KD                 ( 2.0f)  /* 默认 MIT 速度阻尼，Nm/(rad/s) */
+/* 后腿 7~9 (a~c 左后腿) 沿用左前腿 1~3 (A~C)，10~12 (d~f 右后腿) 沿用右前腿 4~6 (D~F)。 */
+#define MOTOR7_GEAR_RATIO              MOTOR1_GEAR_RATIO
+#define MOTOR7_DIRECTION               MOTOR1_DIRECTION
+#define MOTOR7_POSITION_MIN_DEG        MOTOR1_POSITION_MIN_DEG
+#define MOTOR7_POSITION_MAX_DEG        MOTOR1_POSITION_MAX_DEG
+#define MOTOR7_POSITION_SPEED_DEG_S    MOTOR1_POSITION_SPEED_DEG_S
+#define MOTOR8_GEAR_RATIO              MOTOR2_GEAR_RATIO
+#define MOTOR8_DIRECTION               MOTOR2_DIRECTION
+#define MOTOR8_POSITION_MIN_DEG        MOTOR2_POSITION_MIN_DEG
+#define MOTOR8_POSITION_MAX_DEG        MOTOR2_POSITION_MAX_DEG
+#define MOTOR8_POSITION_SPEED_DEG_S    MOTOR2_POSITION_SPEED_DEG_S
+#define MOTOR9_GEAR_RATIO              MOTOR3_GEAR_RATIO
+#define MOTOR9_DIRECTION               MOTOR3_DIRECTION
+#define MOTOR9_POSITION_MIN_DEG        MOTOR3_POSITION_MIN_DEG
+#define MOTOR9_POSITION_MAX_DEG        MOTOR3_POSITION_MAX_DEG
+#define MOTOR9_POSITION_SPEED_DEG_S    MOTOR3_POSITION_SPEED_DEG_S
+#define MOTOR10_GEAR_RATIO             MOTOR4_GEAR_RATIO
+#define MOTOR10_DIRECTION              MOTOR4_DIRECTION
+#define MOTOR10_POSITION_MIN_DEG       MOTOR4_POSITION_MIN_DEG
+#define MOTOR10_POSITION_MAX_DEG       MOTOR4_POSITION_MAX_DEG
+#define MOTOR10_POSITION_SPEED_DEG_S   MOTOR4_POSITION_SPEED_DEG_S
+#define MOTOR11_GEAR_RATIO             MOTOR5_GEAR_RATIO
+#define MOTOR11_DIRECTION              MOTOR5_DIRECTION
+#define MOTOR11_POSITION_MIN_DEG       MOTOR5_POSITION_MIN_DEG
+#define MOTOR11_POSITION_MAX_DEG       MOTOR5_POSITION_MAX_DEG
+#define MOTOR11_POSITION_SPEED_DEG_S   MOTOR5_POSITION_SPEED_DEG_S
+#define MOTOR12_GEAR_RATIO             MOTOR6_GEAR_RATIO
+#define MOTOR12_DIRECTION              MOTOR6_DIRECTION
+#define MOTOR12_POSITION_MIN_DEG       MOTOR6_POSITION_MIN_DEG
+#define MOTOR12_POSITION_MAX_DEG       MOTOR6_POSITION_MAX_DEG
+#define MOTOR12_POSITION_SPEED_DEG_S   MOTOR6_POSITION_SPEED_DEG_S
+#define MOTOR_MIT_KP                 (30.0f)  /* 默认 MIT 位置刚度（单电机标定沿用），Nm/rad */
+#define MOTOR_MIT_KD                 ( 2.0f)  /* 默认 MIT 速度阻尼（单电机标定沿用），Nm/(rad/s) */
 #if DOGH7_MOTOR1_CALIBRATION
 #define MOTOR1_MIT_KP                MOTOR_MIT_KP
 #define MOTOR1_MIT_KD                MOTOR_MIT_KD
 #else
-#define MOTOR1_MIT_KP                (30.0f)  /* A/D (3:1 减速) MIT 刚度 */
-#define MOTOR1_MIT_KD                ( 1.5f)  /* A/D (3:1 减速) MIT 阻尼 */
-#define MOTOR2_MIT_KP                (70.0f)  /* B/E (1:1 大腿) MIT 刚度，减小低速静摩擦死区 */
-#define MOTOR2_MIT_KD                ( 1.5f)  /* B/E (1:1 大腿) MIT 阻尼 */
-#define MOTOR3_MIT_KP                (60.0f)  /* C/F (1:1 侧摆) MIT 刚度 */
-#define MOTOR3_MIT_KD                ( 1.5f)  /* C/F (1:1 侧摆) MIT 阻尼 */
+/* 六电机按外接减速比 N 等比折算到电机侧：Kp_motor = Kp_base / N，Kd_motor = Kd_base / N。 */
+#define MOTOR_OUT_MIT_KP             (90.0f)  /* 1:1 基准 MIT 刚度，Nm/rad */
+#define MOTOR_OUT_MIT_KD             ( 4.0f)  /* 1:1 基准 MIT 阻尼，Nm/(rad/s) */
+#define MOTOR1_MIT_KP                (MOTOR_OUT_MIT_KP / MOTOR1_GEAR_RATIO) /* A/D 3:1 -> 30.00 */
+#define MOTOR1_MIT_KD                (MOTOR_OUT_MIT_KD / MOTOR1_GEAR_RATIO) /* A/D 3:1 -> 1.333 */
+#define MOTOR2_MIT_KP                (MOTOR_OUT_MIT_KP / MOTOR2_GEAR_RATIO) /* B/E 1:1 -> 90.00 */
+#define MOTOR2_MIT_KD                (MOTOR_OUT_MIT_KD / MOTOR2_GEAR_RATIO) /* B/E 1:1 -> 4.000 */
+#define MOTOR3_MIT_KP                (MOTOR_OUT_MIT_KP / MOTOR3_GEAR_RATIO) /* C/F 1:1 -> 90.00 */
+#define MOTOR3_MIT_KD                (MOTOR_OUT_MIT_KD / MOTOR3_GEAR_RATIO) /* C/F 1:1 -> 4.000 */
 #endif
 #define MOTOR_MIT_TORQUE             ( 0.0f)  /* MIT 前馈扭矩，Nm */
 #define MOTOR_CONTROL_MODE_INDEX     (11U)
@@ -260,7 +307,10 @@ static const MotorevoRange_t motor3_range =
  */
 typedef struct
 {
-  uint8_t id;                         /* 电机 CAN 节点 ID，同时决定广播槽位 */
+  uint8_t bus;                        /* CAN 总线编号：0=FDCAN1，1=FDCAN2 */
+  uint8_t id;                         /* 该总线上的电机 CAN 节点 ID（1~6），同时决定广播槽位 */
+  uint8_t display_id;                 /* 上报给上位机的全局电机编号（1~12） */
+  char axis_label;                    /* 协议轴名：A~F, a~f */
   const MotorevoRange_t *range;       /* 该型号电机的 MIT 物理量映射范围 */
   float gear_ratio;                   /* 电机转角幅值 / 外部输出轴转角幅值 */
   float direction;                    /* 输出轴到电机侧的方向系数：+1 或 -1 */
@@ -287,6 +337,7 @@ typedef struct
   volatile float target_position_rad;    /* 外部输出轴目标角度，单位 rad */
   volatile float velocity_command_rad_s; /* 输出轴目标速度 */
   volatile uint8_t velocity_mode; /* 0=位置模式，非 0=速度模式 */
+  volatile uint8_t position_speed_mode; /* 位置模式下：0=MIT纯PD直发，非0=匀速斜坡推进 */
   float command_position_rad;            /* 输出轴位置参考，封包时换算倍率和方向 */
   float command_velocity_rad_s;          /* 输出轴速度参考，供 Watch 观察 */
   float position_speed_rad_s;            /* 位置模式输出轴速度上限 */
@@ -307,7 +358,10 @@ typedef struct
 static MotorState_t motor_states[MOTOR_COUNT] =
 {
   {
+    .bus = MOTOR_CAN_BUS_1,
     .id = MOTOR1_ID,
+    .display_id = 1U,
+    .axis_label = 'A',
     .range = &motor1_range,
     .gear_ratio = MOTOR1_GEAR_RATIO,
     .direction = MOTOR1_DIRECTION,
@@ -322,7 +376,10 @@ static MotorState_t motor_states[MOTOR_COUNT] =
   },
 #if !DOGH7_MOTOR1_CALIBRATION
   {
+    .bus = MOTOR_CAN_BUS_1,
     .id = MOTOR2_ID,
+    .display_id = 2U,
+    .axis_label = 'B',
     .range = &motor2_range,
     .gear_ratio = MOTOR2_GEAR_RATIO,
     .direction = MOTOR2_DIRECTION,
@@ -336,7 +393,10 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
   },
   {
+    .bus = MOTOR_CAN_BUS_1,
     .id = MOTOR3_ID,
+    .display_id = 3U,
+    .axis_label = 'C',
     .range = &motor3_range,
     .gear_ratio = MOTOR3_GEAR_RATIO,
     .direction = MOTOR3_DIRECTION,
@@ -350,7 +410,10 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
   },
   {
+    .bus = MOTOR_CAN_BUS_1,
     .id = MOTOR4_ID,
+    .display_id = 4U,
+    .axis_label = 'D',
     .range = &motor1_range,
     .gear_ratio = MOTOR4_GEAR_RATIO,
     .direction = MOTOR4_DIRECTION,
@@ -364,7 +427,10 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
   },
   {
+    .bus = MOTOR_CAN_BUS_1,
     .id = MOTOR5_ID,
+    .display_id = 5U,
+    .axis_label = 'E',
     .range = &motor2_range,
     .gear_ratio = MOTOR5_GEAR_RATIO,
     .direction = MOTOR5_DIRECTION,
@@ -378,13 +444,118 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
   },
   {
+    .bus = MOTOR_CAN_BUS_1,
     .id = MOTOR6_ID,
+    .display_id = 6U,
+    .axis_label = 'F',
     .range = &motor3_range,
     .gear_ratio = MOTOR6_GEAR_RATIO,
     .direction = MOTOR6_DIRECTION,
     .position_min_deg = MOTOR6_POSITION_MIN_DEG,
     .position_max_deg = MOTOR6_POSITION_MAX_DEG,
     .position_speed_rad_s = MOTOR6_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
+    .mit_kp = MOTOR3_MIT_KP,
+    .mit_kd = MOTOR3_MIT_KD,
+    .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
+    .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
+    .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
+  },
+  {
+    .bus = MOTOR_CAN_BUS_2,
+    .id = MOTOR7_ID,
+    .display_id = 7U,
+    .axis_label = 'a',
+    .range = &motor1_range,
+    .gear_ratio = MOTOR7_GEAR_RATIO,
+    .direction = MOTOR7_DIRECTION,
+    .position_min_deg = MOTOR7_POSITION_MIN_DEG,
+    .position_max_deg = MOTOR7_POSITION_MAX_DEG,
+    .position_speed_rad_s = MOTOR7_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
+    .mit_kp = MOTOR1_MIT_KP,
+    .mit_kd = MOTOR1_MIT_KD,
+    .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
+    .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
+    .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
+  },
+  {
+    .bus = MOTOR_CAN_BUS_2,
+    .id = MOTOR8_ID,
+    .display_id = 8U,
+    .axis_label = 'b',
+    .range = &motor2_range,
+    .gear_ratio = MOTOR8_GEAR_RATIO,
+    .direction = MOTOR8_DIRECTION,
+    .position_min_deg = MOTOR8_POSITION_MIN_DEG,
+    .position_max_deg = MOTOR8_POSITION_MAX_DEG,
+    .position_speed_rad_s = MOTOR8_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
+    .mit_kp = MOTOR2_MIT_KP,
+    .mit_kd = MOTOR2_MIT_KD,
+    .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
+    .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
+    .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
+  },
+  {
+    .bus = MOTOR_CAN_BUS_2,
+    .id = MOTOR9_ID,
+    .display_id = 9U,
+    .axis_label = 'c',
+    .range = &motor3_range,
+    .gear_ratio = MOTOR9_GEAR_RATIO,
+    .direction = MOTOR9_DIRECTION,
+    .position_min_deg = MOTOR9_POSITION_MIN_DEG,
+    .position_max_deg = MOTOR9_POSITION_MAX_DEG,
+    .position_speed_rad_s = MOTOR9_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
+    .mit_kp = MOTOR3_MIT_KP,
+    .mit_kd = MOTOR3_MIT_KD,
+    .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
+    .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
+    .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
+  },
+  {
+    .bus = MOTOR_CAN_BUS_2,
+    .id = MOTOR10_ID,
+    .display_id = 10U,
+    .axis_label = 'd',
+    .range = &motor1_range,
+    .gear_ratio = MOTOR10_GEAR_RATIO,
+    .direction = MOTOR10_DIRECTION,
+    .position_min_deg = MOTOR10_POSITION_MIN_DEG,
+    .position_max_deg = MOTOR10_POSITION_MAX_DEG,
+    .position_speed_rad_s = MOTOR10_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
+    .mit_kp = MOTOR1_MIT_KP,
+    .mit_kd = MOTOR1_MIT_KD,
+    .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
+    .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
+    .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
+  },
+  {
+    .bus = MOTOR_CAN_BUS_2,
+    .id = MOTOR11_ID,
+    .display_id = 11U,
+    .axis_label = 'e',
+    .range = &motor2_range,
+    .gear_ratio = MOTOR11_GEAR_RATIO,
+    .direction = MOTOR11_DIRECTION,
+    .position_min_deg = MOTOR11_POSITION_MIN_DEG,
+    .position_max_deg = MOTOR11_POSITION_MAX_DEG,
+    .position_speed_rad_s = MOTOR11_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
+    .mit_kp = MOTOR2_MIT_KP,
+    .mit_kd = MOTOR2_MIT_KD,
+    .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
+    .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
+    .command_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD
+  },
+  {
+    .bus = MOTOR_CAN_BUS_2,
+    .id = MOTOR12_ID,
+    .display_id = 12U,
+    .axis_label = 'f',
+    .range = &motor3_range,
+    .gear_ratio = MOTOR12_GEAR_RATIO,
+    .direction = MOTOR12_DIRECTION,
+    .position_min_deg = MOTOR12_POSITION_MIN_DEG,
+    .position_max_deg = MOTOR12_POSITION_MAX_DEG,
+    .position_speed_rad_s = MOTOR12_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
     .mit_kp = MOTOR3_MIT_KP,
     .mit_kd = MOTOR3_MIT_KD,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
@@ -400,7 +571,7 @@ static volatile uint32_t motor_control_tx_busy_count;       /* CAN TX FIFO 满�
 static volatile uint32_t motor_fdcan_bus_off_count;         /* 检测到 Bus-Off 的次数 */
 static volatile uint32_t motor_fdcan_restart_error_count;   /* Bus-Off 重启失败次数 */
 static uint32_t motor_next_control_tick;
-static uint32_t motor_next_fdcan_restart_tick;
+static uint32_t motor_next_fdcan_restart_tick[MOTOR_CAN_BUS_COUNT];
 static const char *motor_startup_stage = "INIT";
 static uint8_t motor_startup_id;
 
@@ -419,7 +590,7 @@ static struct
 {
   uint32_t tx_buffer;
   uint32_t phase_tick;
-  uint8_t axis_number; /* 1～6，0 表示无设零操作。 */
+  uint8_t axis_number; /* 1～12，0 表示无设零操作。 */
   uint8_t abort_requested;
 } motor_usb_zero;
 #if DOGH7_MOTOR1_CALIBRATION
@@ -443,13 +614,15 @@ void SystemClock_Config(void);
 static void MPU_Config(void);
 /* USER CODE BEGIN PFP */
 /* CAN FD 协议封装与电机管理命令。 */
-static HAL_StatusTypeDef Motorevo_SendFrame(uint16_t id,
+static FDCAN_HandleTypeDef *Motorevo_BusHandle(uint8_t bus);
+static HAL_StatusTypeDef Motorevo_SendFrame(uint8_t bus,
+                                            uint16_t id,
                                             uint32_t data_length,
                                             const uint8_t *data);
-static HAL_StatusTypeDef Motorevo_Send8(uint16_t id, const uint8_t data[8]);
-static HAL_StatusTypeDef Motorevo_Enable(uint8_t motor_id);
-HAL_StatusTypeDef Motorevo_Disable(uint8_t motor_id);
-static int8_t Motorevo_FindMotorIndex(uint32_t motor_id);
+static HAL_StatusTypeDef Motorevo_Send8(uint8_t bus, uint16_t id, const uint8_t data[8]);
+static HAL_StatusTypeDef Motorevo_Enable(uint8_t bus, uint8_t motor_id);
+HAL_StatusTypeDef Motorevo_Disable(uint8_t bus, uint8_t motor_id);
+static int8_t Motorevo_FindMotorIndex(uint8_t bus, uint32_t motor_id);
 static float Motorevo_Clamp(float value, float min, float max);
 static float Motorevo_UnmapU16(uint16_t raw, float min, float max);
 static float Motorevo_UnmapU12(uint16_t raw, float min, float max);
@@ -461,27 +634,28 @@ static void Motorevo_PackMit(float position_ref,
                              float torque_ref,
                              const MotorState_t *motor,
                              uint8_t data[8]);
-static HAL_StatusTypeDef Motorevo_SetControlModeMit(uint8_t motor_id);
-static HAL_StatusTypeDef Motorevo_ClearFault(uint8_t motor_id);
+static HAL_StatusTypeDef Motorevo_SetControlModeMit(uint8_t bus, uint8_t motor_id);
+static HAL_StatusTypeDef Motorevo_ClearFault(uint8_t bus, uint8_t motor_id);
 static HAL_StatusTypeDef Motorevo_TryStartup(void);
 
 /* 反馈接收、周期控制以及故障恢复任务。 */
-static void Motorevo_ConfigRxFilter(void);
+static void Motorevo_ConfigRxFilter(FDCAN_HandleTypeDef *hfdcan);
+static void Motorevo_DrainRxFifoBus(uint8_t bus);
 static void Motorevo_DrainRxFifo(void);
-static void Motorevo_ProcessFeedbackFrame(const FDCAN_RxHeaderTypeDef *header,
+static void Motorevo_ProcessFeedbackFrame(uint8_t bus,
+                                           const FDCAN_RxHeaderTypeDef *header,
                                            const uint8_t *data);
 static void Motorevo_DelayWithFeedback(uint32_t delay_ms);
 static void Motorevo_RunControlCycle(uint32_t now);
 static void Motorevo_ResetPositionReference(MotorState_t *motor);
-#if DOGH7_MOTOR1_CALIBRATION
 static void Motorevo_StepPositionReference(MotorState_t *motor, float dt);
-#endif
 static void Motorevo_RunMotorControl(MotorState_t *motor,
                                      uint32_t now,
                                      float position_dt,
                                      uint8_t data[8]);
 static void Motorevo_ServiceFaultRecovery(uint32_t now);
 static void Motorevo_ServiceFdcan(uint32_t now);
+static HAL_StatusTypeDef Motorevo_RestartFdcanBus(uint8_t bus);
 static HAL_StatusTypeDef Motorevo_RestartFdcan(void);
 
 
@@ -538,6 +712,7 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_FDCAN1_Init();
+  MX_FDCAN2_Init();
   MX_USB_DEVICE_Init();
   /* USER CODE BEGIN 2 */
 
@@ -551,10 +726,14 @@ int main(void)
 #endif
 
   /* 配置电机反馈帧接收过滤器，然后启动 FDCAN 外设。 */
-  Motorevo_ConfigRxFilter();
-  if (HAL_FDCAN_Start(&hfdcan1) != HAL_OK)
+  for (uint8_t bus = 0U; bus < MOTOR_CAN_BUS_COUNT; bus++)
   {
-    Error_Handler();
+    FDCAN_HandleTypeDef *hfdcan = Motorevo_BusHandle(bus);
+    Motorevo_ConfigRxFilter(hfdcan);
+    if (HAL_FDCAN_Start(hfdcan) != HAL_OK)
+    {
+      Error_Handler();
+    }
   }
 
   /* 启动失败时重试通信；确认配置电机的 MIT 模式后才使能。 */
@@ -697,16 +876,27 @@ void SystemClock_Config(void)
 
 /* USER CODE BEGIN 4 */
 
+static FDCAN_HandleTypeDef *Motorevo_BusHandle(uint8_t bus)
+{
+#if DOGH7_MOTOR1_CALIBRATION
+  (void)bus;
+  return &hfdcan1;
+#else
+  return bus == MOTOR_CAN_BUS_2 ? &hfdcan2 : &hfdcan1;
+#endif
+}
+
 static HAL_StatusTypeDef Motorevo_TryStartup(void)
 {
-  HAL_StatusTypeDef status;
+  HAL_StatusTypeDef status = HAL_OK;
 
   /* 先确认全部电机的 MIT 模式，避免后续电机未就绪时反复使能前面的电机。 */
   for (uint8_t i = 0U; i < MOTOR_COUNT; i++)
   {
-    motor_startup_id = motor_states[i].id;
+    const MotorState_t *motor = &motor_states[i];
+    motor_startup_id = motor->display_id;
     motor_startup_stage = "DISABLE";
-    status = Motorevo_Disable(motor_startup_id);
+    status = Motorevo_Disable(motor->bus, motor->id);
     if (status != HAL_OK)
     {
       return status;
@@ -714,7 +904,7 @@ static HAL_StatusTypeDef Motorevo_TryStartup(void)
     HAL_Delay(20U);
 
     motor_startup_stage = "SET_MIT";
-    status = Motorevo_SetControlModeMit(motor_startup_id);
+    status = Motorevo_SetControlModeMit(motor->bus, motor->id);
     if (status != HAL_OK)
     {
       return status;
@@ -723,9 +913,10 @@ static HAL_StatusTypeDef Motorevo_TryStartup(void)
 
   for (uint8_t i = 0U; i < MOTOR_COUNT; i++)
   {
-    motor_startup_id = motor_states[i].id;
+    const MotorState_t *motor = &motor_states[i];
+    motor_startup_id = motor->display_id;
     motor_startup_stage = "CLEAR_FAULT";
-    status = Motorevo_ClearFault(motor_startup_id);
+    status = Motorevo_ClearFault(motor->bus, motor->id);
     if (status != HAL_OK)
     {
       break;
@@ -733,7 +924,7 @@ static HAL_StatusTypeDef Motorevo_TryStartup(void)
     HAL_Delay(20U);
 
     motor_startup_stage = "ENABLE";
-    status = Motorevo_Enable(motor_startup_id);
+    status = Motorevo_Enable(motor->bus, motor->id);
     if (status != HAL_OK)
     {
       break;
@@ -745,20 +936,21 @@ static HAL_StatusTypeDef Motorevo_TryStartup(void)
     /* 若使能阶段发送失败，尽力撤销已使能的电机，不下发运动控制帧。 */
     for (uint8_t i = 0U; i < MOTOR_COUNT; i++)
     {
-      (void)Motorevo_Disable(motor_states[i].id);
+      (void)Motorevo_Disable(motor_states[i].bus, motor_states[i].id);
     }
   }
   return status;
 }
 
-/* 将反馈帧中的 Motor ID 映射为 motor_states 数组下标；找不到时返回 -1。 */
-static int8_t Motorevo_FindMotorIndex(uint32_t motor_id)
+/* 将反馈帧中的 (总线, Motor ID) 映射为 motor_states 数组下标；找不到时返回 -1。 */
+static int8_t Motorevo_FindMotorIndex(uint8_t bus, uint32_t motor_id)
 {
   for (uint8_t motor_index = 0U;
        motor_index < MOTOR_COUNT;
        motor_index++)
   {
-    if (motor_states[motor_index].id == motor_id)
+    if (motor_states[motor_index].bus == bus &&
+        motor_states[motor_index].id == motor_id)
     {
       return (int8_t)motor_index;
     }
@@ -812,17 +1004,19 @@ static uint16_t Motorevo_MapU12(float value, float min, float max)
   return (uint16_t)(ratio * 4095.0f);
 }
 
-static HAL_StatusTypeDef Motorevo_SendFrame(uint16_t id,
+static HAL_StatusTypeDef Motorevo_SendFrame(uint8_t bus,
+                                            uint16_t id,
                                             uint32_t data_length,
                                             const uint8_t *data)
 {
+  FDCAN_HandleTypeDef *hfdcan = Motorevo_BusHandle(bus);
   FDCAN_TxHeaderTypeDef tx_header = {0};
 
   /*
    * 控制线程不能在发送队列满时等待，否则一次总线异常就会破坏
    * 后续控制帧的固定周期。队列满交给上层统计，下一周期再发送最新目标。
    */
-  if (HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == 0U)
+  if (HAL_FDCAN_GetTxFifoFreeLevel(hfdcan) == 0U)
   {
     return HAL_BUSY;
   }
@@ -838,17 +1032,17 @@ static HAL_StatusTypeDef Motorevo_SendFrame(uint16_t id,
   tx_header.TxEventFifoControl  = FDCAN_NO_TX_EVENTS;
   tx_header.MessageMarker       = 0;
 
-  return HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1,
+  return HAL_FDCAN_AddMessageToTxFifoQ(hfdcan,
                                        &tx_header,
                                        (uint8_t *)data);
 }
 
-static HAL_StatusTypeDef Motorevo_Send8(uint16_t id, const uint8_t data[8])
+static HAL_StatusTypeDef Motorevo_Send8(uint8_t bus, uint16_t id, const uint8_t data[8])
 {
-  return Motorevo_SendFrame(id, FDCAN_DLC_BYTES_8, data);
+  return Motorevo_SendFrame(bus, id, FDCAN_DLC_BYTES_8, data);
 }
 
-static HAL_StatusTypeDef Motorevo_Enable(uint8_t motor_id)
+static HAL_StatusTypeDef Motorevo_Enable(uint8_t bus, uint8_t motor_id)
 {
   /* 管理命令：0xFC 表示使能，前 7 个字节必须为 0xFF。 */
   const uint8_t data[8] =
@@ -856,10 +1050,10 @@ static HAL_StatusTypeDef Motorevo_Enable(uint8_t motor_id)
     0xFF, 0xFF, 0xFF, 0xFF,
     0xFF, 0xFF, 0xFF, 0xFC
   };
-  return Motorevo_Send8((uint16_t)(0x100U + motor_id), data);
+  return Motorevo_Send8(bus, (uint16_t)(0x100U + motor_id), data);
 }
 
-static HAL_StatusTypeDef Motorevo_ClearFault(uint8_t motor_id)
+static HAL_StatusTypeDef Motorevo_ClearFault(uint8_t bus, uint8_t motor_id)
 {
   /* 管理命令：0xFB 表示清除故障。 */
   const uint8_t data[8] =
@@ -867,10 +1061,10 @@ static HAL_StatusTypeDef Motorevo_ClearFault(uint8_t motor_id)
     0xFF, 0xFF, 0xFF, 0xFF,
     0xFF, 0xFF, 0xFF, 0xFB
   };
-  return Motorevo_Send8((uint16_t)(0x100U + motor_id), data);
+  return Motorevo_Send8(bus, (uint16_t)(0x100U + motor_id), data);
 }
 
-HAL_StatusTypeDef Motorevo_Disable(uint8_t motor_id)
+HAL_StatusTypeDef Motorevo_Disable(uint8_t bus, uint8_t motor_id)
 {
   /* 管理命令：0xFD 表示失能；该函数可供其他文件调用。 */
   const uint8_t data[8] =
@@ -878,11 +1072,12 @@ HAL_StatusTypeDef Motorevo_Disable(uint8_t motor_id)
     0xFF, 0xFF, 0xFF, 0xFF,
     0xFF, 0xFF, 0xFF, 0xFD
   };
-  return Motorevo_Send8((uint16_t)(0x100U + motor_id), data);
+  return Motorevo_Send8(bus, (uint16_t)(0x100U + motor_id), data);
 }
 
-static HAL_StatusTypeDef Motorevo_SetControlModeMit(uint8_t motor_id)
+static HAL_StatusTypeDef Motorevo_SetControlModeMit(uint8_t bus, uint8_t motor_id)
 {
+  FDCAN_HandleTypeDef *hfdcan = Motorevo_BusHandle(bus);
   /*
    * 参数写命令（ID = 0x600 + Motor ID）：
    * Index 11 为 Int32 类型的 Control Mode，数值 2 表示 MIT 模式。
@@ -897,7 +1092,7 @@ static HAL_StatusTypeDef Motorevo_SetControlModeMit(uint8_t motor_id)
     0x76
   };
   HAL_StatusTypeDef status =
-      Motorevo_Send8((uint16_t)(0x600U + motor_id), data);
+      Motorevo_Send8(bus, (uint16_t)(0x600U + motor_id), data);
 
   if (status != HAL_OK)
   {
@@ -909,18 +1104,18 @@ static HAL_StatusTypeDef Motorevo_SetControlModeMit(uint8_t motor_id)
   while ((uint32_t)(HAL_GetTick() - wait_start) <
          MOTOR_PARAMETER_REPLY_TIMEOUT_MS)
   {
-    while (HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, FDCAN_RX_FIFO0) > 0U)
+    while (HAL_FDCAN_GetRxFifoFillLevel(hfdcan, FDCAN_RX_FIFO0) > 0U)
     {
       FDCAN_RxHeaderTypeDef rx_header;
       uint8_t reply[MOTOR_BROADCAST_FRAME_SIZE]; /* HAL 按实际 DLC 复制，最多 64 字节 */
 
-      if (HAL_FDCAN_GetRxMessage(&hfdcan1,
+      if (HAL_FDCAN_GetRxMessage(hfdcan,
                                  FDCAN_RX_FIFO0,
                                  &rx_header,
                                  reply) == HAL_OK)
       {
         /* 等待参数确认时也保留角度反馈，避免启动阶段丢弃电机数据。 */
-        Motorevo_ProcessFeedbackFrame(&rx_header, reply);
+        Motorevo_ProcessFeedbackFrame(bus, &rx_header, reply);
         if (rx_header.IdType == FDCAN_STANDARD_ID &&
             rx_header.RxFrameType == FDCAN_DATA_FRAME &&
             rx_header.DataLength == FDCAN_DLC_BYTES_8 &&
@@ -1019,7 +1214,7 @@ static void Motorevo_PackMit(float position_ref,
 
 }
 
-static void Motorevo_ConfigRxFilter(void)
+static void Motorevo_ConfigRxFilter(FDCAN_HandleTypeDef *hfdcan)
 {
   FDCAN_FilterTypeDef filter = {0};
 
@@ -1032,12 +1227,12 @@ static void Motorevo_ConfigRxFilter(void)
   filter.FilterID1 = 0x000U;
   filter.FilterID2 = 0x000U;
 
-  if (HAL_FDCAN_ConfigFilter(&hfdcan1, &filter) != HAL_OK)
+  if (HAL_FDCAN_ConfigFilter(hfdcan, &filter) != HAL_OK)
   {
     Error_Handler();
   }
 
-  if (HAL_FDCAN_ConfigGlobalFilter(&hfdcan1,
+  if (HAL_FDCAN_ConfigGlobalFilter(hfdcan,
                                    FDCAN_REJECT,
                                    FDCAN_REJECT,
                                    FDCAN_REJECT_REMOTE,
@@ -1047,7 +1242,8 @@ static void Motorevo_ConfigRxFilter(void)
   }
 }
 
-static void Motorevo_ProcessFeedbackFrame(const FDCAN_RxHeaderTypeDef *header,
+static void Motorevo_ProcessFeedbackFrame(uint8_t bus,
+                                           const FDCAN_RxHeaderTypeDef *header,
                                            const uint8_t *data)
 {
   if ((header->IdType != FDCAN_STANDARD_ID) ||
@@ -1057,7 +1253,7 @@ static void Motorevo_ProcessFeedbackFrame(const FDCAN_RxHeaderTypeDef *header,
     return;
   }
 
-  int8_t motor_index = Motorevo_FindMotorIndex(header->Identifier);
+  int8_t motor_index = Motorevo_FindMotorIndex(bus, header->Identifier);
   if (motor_index < 0)
   {
     return;
@@ -1099,18 +1295,27 @@ static void Motorevo_ProcessFeedbackFrame(const FDCAN_RxHeaderTypeDef *header,
   motor->feedback_seen = 1U;
 }
 
-static void Motorevo_DrainRxFifo(void)
+static void Motorevo_DrainRxFifoBus(uint8_t bus)
 {
+  FDCAN_HandleTypeDef *hfdcan = Motorevo_BusHandle(bus);
   FDCAN_RxHeaderTypeDef rx_header;
   uint8_t data[MOTOR_BROADCAST_FRAME_SIZE];
 
-  while (HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, FDCAN_RX_FIFO0) > 0U)
+  while (HAL_FDCAN_GetRxFifoFillLevel(hfdcan, FDCAN_RX_FIFO0) > 0U)
   {
-    if (HAL_FDCAN_GetRxMessage(&hfdcan1, FDCAN_RX_FIFO0,
+    if (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0,
                                &rx_header, data) == HAL_OK)
     {
-      Motorevo_ProcessFeedbackFrame(&rx_header, data);
+      Motorevo_ProcessFeedbackFrame(bus, &rx_header, data);
     }
+  }
+}
+
+static void Motorevo_DrainRxFifo(void)
+{
+  for (uint8_t bus = 0U; bus < MOTOR_CAN_BUS_COUNT; bus++)
+  {
+    Motorevo_DrainRxFifoBus(bus);
   }
 }
 
@@ -1128,17 +1333,32 @@ static void Motorevo_DelayWithFeedback(uint32_t delay_ms)
   }
 }
 
-static HAL_StatusTypeDef Motorevo_RestartFdcan(void)
+static HAL_StatusTypeDef Motorevo_RestartFdcanBus(uint8_t bus)
 {
+  FDCAN_HandleTypeDef *hfdcan = Motorevo_BusHandle(bus);
   /* Bus-Off 后由 HAL 停止并重新启动控制器，不改动过滤器和位时序。 */
-  HAL_StatusTypeDef status = HAL_FDCAN_Stop(&hfdcan1);
+  HAL_StatusTypeDef status = HAL_FDCAN_Stop(hfdcan);
 
   if (status != HAL_OK)
   {
     return status;
   }
 
-  return HAL_FDCAN_Start(&hfdcan1);
+  return HAL_FDCAN_Start(hfdcan);
+}
+
+static HAL_StatusTypeDef Motorevo_RestartFdcan(void)
+{
+  HAL_StatusTypeDef result = HAL_OK;
+  for (uint8_t bus = 0U; bus < MOTOR_CAN_BUS_COUNT; bus++)
+  {
+    HAL_StatusTypeDef status = Motorevo_RestartFdcanBus(bus);
+    if (status != HAL_OK)
+    {
+      result = status;
+    }
+  }
+  return result;
 }
 
 /* SZ、USB 会话变化及模式切换取消速度参考。 */
@@ -1147,7 +1367,6 @@ static void Motorevo_ResetPositionReference(MotorState_t *motor)
   motor->command_velocity_rad_s = 0.0f;
 }
 
-#if DOGH7_MOTOR1_CALIBRATION
 static void Motorevo_StepPositionReference(MotorState_t *motor, float dt)
 {
   float speed = Motorevo_Clamp(motor->position_speed_rad_s, 0.0f,
@@ -1176,7 +1395,6 @@ static void Motorevo_StepPositionReference(MotorState_t *motor, float dt)
     /* Reference reached the endpoint: hold it with zero velocity reference. */
   }
 }
-#endif
 
 static void Motorevo_RunMotorControl(MotorState_t *motor,
                                      uint32_t now,
@@ -1246,14 +1464,17 @@ static void Motorevo_RunMotorControl(MotorState_t *motor,
 
   if (velocity_mode == 0U)
   {
-#if DOGH7_MOTOR1_CALIBRATION
-    Motorevo_StepPositionReference(motor, position_dt);
-    velocity_ref_rad_s = motor->command_velocity_rad_s;
-#else
-    /* 六电机位置模式采用直接 MIT PD 控制：直接输出限幅后的目标角度，速度前馈为 0。 */
-    motor->command_position_rad = motor->target_position_rad;
-    velocity_ref_rad_s = 0.0f;
-#endif
+    if (motor->position_speed_mode != 0U)
+    {
+      Motorevo_StepPositionReference(motor, position_dt);
+      velocity_ref_rad_s = motor->command_velocity_rad_s;
+    }
+    else
+    {
+      /* MIT 纯 PD 角度控制：直接输出限幅后的目标角度，速度前馈为 0。 */
+      motor->command_position_rad = motor->target_position_rad;
+      velocity_ref_rad_s = 0.0f;
+    }
   }
   else
   {
@@ -1324,20 +1545,6 @@ static void Motorevo_RunControlCycle(uint32_t now)
     0x7F, 0xFF, 0x7F, 0xF0,
     0x00, 0x00, 0x07, 0xFF
   };
-  uint8_t broadcast_data[MOTOR_BROADCAST_FRAME_SIZE];
-  HAL_StatusTypeDef tx_status;
-
-  /*
-   * 未使用的广播槽位也必须填入“零输出”的 MIT 编码。
-   * 不能直接清零：全 0 在 MIT 映射中代表最小速度和最小扭矩，并不安全。
-   */
-  for (uint32_t slot = 0U; slot < (MOTOR_BROADCAST_FRAME_SIZE / 8U); slot++)
-  {
-    for (uint32_t byte_index = 0U; byte_index < 8U; byte_index++)
-    {
-      broadcast_data[slot * 8U + byte_index] = neutral_mit_data[byte_index];
-    }
-  }
 
   if (elapsed_ms == 0U)
   {
@@ -1356,19 +1563,40 @@ static void Motorevo_RunControlCycle(uint32_t now)
   }
 #endif
   motor_last_position_update_tick = now;
-#if !DOGH7_ECHO_DEMO
-  /* Preserve the zero command's TX result until the USB service reads it. */
-  if (motor_usb_zero.tx_buffer != 0U) return;
-#endif
 
+  float position_dt = (float)elapsed_ms * 0.001f;
+
+  for (uint8_t bus = 0U; bus < MOTOR_CAN_BUS_COUNT; bus++)
   {
-    float position_dt = (float)elapsed_ms * 0.001f;
+#if !DOGH7_ECHO_DEMO
+    /* Preserve the zero command's TX result on its bus until the USB service reads it. */
+    if (motor_usb_zero.tx_buffer != 0U && motor_usb_zero.axis_number != 0U &&
+        motor_states[motor_usb_zero.axis_number - 1U].bus == bus)
+    {
+      continue;
+    }
+#endif
+    uint8_t broadcast_data[MOTOR_BROADCAST_FRAME_SIZE];
+    HAL_StatusTypeDef tx_status;
+
+    /*
+     * 未使用的广播槽位也必须填入“零输出”的 MIT 编码。
+     * 不能直接清零：全 0 在 MIT 映射中代表最小速度和最小扭矩，并不安全。
+     */
+    for (uint32_t slot = 0U; slot < (MOTOR_BROADCAST_FRAME_SIZE / 8U); slot++)
+    {
+      for (uint32_t byte_index = 0U; byte_index < 8U; byte_index++)
+      {
+        broadcast_data[slot * 8U + byte_index] = neutral_mit_data[byte_index];
+      }
+    }
 
     for (uint8_t motor_index = 0U;
          motor_index < MOTOR_COUNT;
          motor_index++)
     {
       MotorState_t *motor = &motor_states[motor_index];
+      if (motor->bus != bus) continue;
       /* Motor ID 从 1 开始，因此 ID=n 对应广播帧中的第 n 个 8 字节槽位。 */
       uint32_t slot_offset = ((uint32_t)motor->id - 1U) * 8U;
 
@@ -1397,68 +1625,76 @@ static void Motorevo_RunControlCycle(uint32_t now)
                                position_dt,
                                &broadcast_data[slot_offset]);
     }
-  }
 
-  /* 一个 64 字节广播帧同时更新全部电机，只占用一个 TX FIFO 元素。 */
-  tx_status = Motorevo_SendFrame(MOTOR_BROADCAST_ID,
-                                 FDCAN_DLC_BYTES_64,
-                                 broadcast_data);
+    /* 每条总线各自用一帧 64 字节广播更新其 6 台电机，只占用一个 TX FIFO 元素。 */
+    tx_status = Motorevo_SendFrame(bus,
+                                   MOTOR_BROADCAST_ID,
+                                   FDCAN_DLC_BYTES_64,
+                                   broadcast_data);
 
-  if (tx_status == HAL_OK)
-  {
+    if (tx_status == HAL_OK)
+    {
+      for (uint8_t motor_index = 0U;
+           motor_index < MOTOR_COUNT;
+           motor_index++)
+      {
+        if (motor_states[motor_index].bus == bus)
+        {
+          motor_states[motor_index].control_tx_count++;
+        }
+      }
+      continue;
+    }
+
+    if (tx_status == HAL_BUSY)
+    {
+      motor_control_tx_busy_count++;
+    }
+
+    uint32_t can_error = HAL_FDCAN_GetError(Motorevo_BusHandle(bus));
     for (uint8_t motor_index = 0U;
          motor_index < MOTOR_COUNT;
          motor_index++)
     {
-      motor_states[motor_index].control_tx_count++;
+      if (motor_states[motor_index].bus == bus)
+      {
+        motor_states[motor_index].can_tx_error_count++;
+        motor_states[motor_index].last_can_error = can_error;
+      }
     }
-    return;
-  }
-
-  if (tx_status == HAL_BUSY)
-  {
-    motor_control_tx_busy_count++;
-  }
-
-  for (uint8_t motor_index = 0U;
-       motor_index < MOTOR_COUNT;
-       motor_index++)
-  {
-    motor_states[motor_index].can_tx_error_count++;
-    motor_states[motor_index].last_can_error = HAL_FDCAN_GetError(&hfdcan1);
   }
 }
 
 static void Motorevo_ServiceFdcan(uint32_t now)
 {
-  FDCAN_ProtocolStatusTypeDef protocol_status;
-
-  if ((int32_t)(now - motor_next_fdcan_restart_tick) < 0)
+  for (uint8_t bus = 0U; bus < MOTOR_CAN_BUS_COUNT; bus++)
   {
-    return;
-  }
+    FDCAN_ProtocolStatusTypeDef protocol_status;
 
-  /* 仅 Bus-Off 才重启外设；普通发送繁忙不应打断 5 ms 控制节拍。 */
-  if ((HAL_FDCAN_GetProtocolStatus(&hfdcan1, &protocol_status) != HAL_OK) ||
-      (protocol_status.BusOff == 0U))
-  {
-    return;
-  }
+    if ((int32_t)(now - motor_next_fdcan_restart_tick[bus]) < 0)
+    {
+      continue;
+    }
 
-  motor_next_fdcan_restart_tick = now + MOTOR_BUS_OFF_RETRY_MS;
-  motor_fdcan_bus_off_count++;
+    /* 仅 Bus-Off 才重启该路外设；普通发送繁忙不应打断 5 ms 控制节拍。 */
+    if ((HAL_FDCAN_GetProtocolStatus(Motorevo_BusHandle(bus), &protocol_status) != HAL_OK) ||
+        (protocol_status.BusOff == 0U))
+    {
+      continue;
+    }
 
-  if (Motorevo_RestartFdcan() != HAL_OK)
-  {
-    motor_fdcan_restart_error_count++;
+    motor_next_fdcan_restart_tick[bus] = now + MOTOR_BUS_OFF_RETRY_MS;
+    motor_fdcan_bus_off_count++;
+
+    if (Motorevo_RestartFdcanBus(bus) != HAL_OK)
+    {
+      motor_fdcan_restart_error_count++;
+    }
   }
 }
 
 static void Motorevo_ServiceFaultRecovery(uint32_t now)
 {
-#if !DOGH7_ECHO_DEMO
-  if (motor_usb_zero.tx_buffer != 0U) return;
-#endif
   /*
    * 只自动恢复 CAN 通信超时故障。过压、过流、过温、堵转和位置超限
    * 必须保留现场，禁止自动反复清错/使能。
@@ -1470,6 +1706,11 @@ static void Motorevo_ServiceFaultRecovery(uint32_t now)
     MotorState_t *motor = &motor_states[motor_index];
 #if !DOGH7_ECHO_DEMO
     if (motor_usb_zero.axis_number == motor_index + 1U) continue;
+    if (motor_usb_zero.tx_buffer != 0U && motor_usb_zero.axis_number != 0U &&
+        motor_states[motor_usb_zero.axis_number - 1U].bus == motor->bus)
+    {
+      continue;
+    }
 #endif
     uint8_t feedback_is_fresh =
         ((motor->feedback_seen != 0U) &&
@@ -1490,7 +1731,7 @@ static void Motorevo_ServiceFaultRecovery(uint32_t now)
     {
       if ((int32_t)(now - motor->recovery_enable_tick) >= 0)
       {
-        if (Motorevo_Enable(motor->id) == HAL_OK)
+        if (Motorevo_Enable(motor->bus, motor->id) == HAL_OK)
         {
           motor->recovery_enable_pending = 0U;
           motor->fault_recovery_count++;
@@ -1516,7 +1757,7 @@ static void Motorevo_ServiceFaultRecovery(uint32_t now)
     }
 
     motor->next_enable_retry_tick = now + MOTOR_ENABLE_RETRY_MS;
-    if (Motorevo_ClearFault(motor->id) == HAL_OK)
+    if (Motorevo_ClearFault(motor->bus, motor->id) == HAL_OK)
     {
       motor->recovery_enable_pending = 1U;
       motor->recovery_enable_tick = now + MOTOR_RECOVERY_ENABLE_DELAY_MS;
@@ -1570,6 +1811,7 @@ static void Motorevo_HoldPosition(uint32_t now)
                             motor->position_min_deg * MOTOR_DEG_TO_RAD - MOTOR_POSITION_MARGIN_RAD,
                             motor->position_max_deg * MOTOR_DEG_TO_RAD + MOTOR_POSITION_MARGIN_RAD);
     motor->velocity_mode = 0U;
+    motor->position_speed_mode = 0U;
     motor->velocity_command_rad_s = 0.0f;
     motor->target_position_rad = motor->command_position_rad = hold;
     motor->target_position_deg = hold * MOTOR_RAD_TO_DEG;
@@ -1684,7 +1926,8 @@ static void Motorevo_ReportFeedback(uint32_t now)
   Motorevo_ReportHomingStatus();
 
 #endif
-  char message[384U * MOTOR_COUNT];
+  /* 12 路反馈缓冲区放在静态区，避免超出 4 KiB 主栈空间。 */
+  static char message[384U * MOTOR_COUNT];
   size_t used = 0U;
   for (uint8_t i = 0U; i < MOTOR_COUNT; i++)
   {
@@ -1694,11 +1937,11 @@ static void Motorevo_ReportFeedback(uint32_t now)
     if (motor->feedback_seen == 0U)
       n = snprintf(message + used, sizeof(message) - used,
                     "[%lu ms] %c(id=%u) NO_DATA\r\n",
-                    (unsigned long)now, 'A' + i, (unsigned)motor->id);
+                    (unsigned long)now, motor->axis_label, (unsigned)motor->display_id);
     else if (age > MOTOR_FEEDBACK_FRESH_MS)
       n = snprintf(message + used, sizeof(message) - used,
                     "[%lu ms] %c(id=%u) STALE | age=%lu ms\r\n",
-                    (unsigned long)now, 'A' + i, (unsigned)motor->id, (unsigned long)age);
+                    (unsigned long)now, motor->axis_label, (unsigned)motor->display_id, (unsigned long)age);
     else
     {
       char angle[24], speed[24], torque[24], faults[160];
@@ -1711,14 +1954,14 @@ static void Motorevo_ReportFeedback(uint32_t now)
       n = snprintf(message + used, sizeof(message) - used,
                     "[%lu ms] %c(id=%u) angle=%s deg | speed=%s rad/s | torque_motor=%s Nm"
                     " | temp=%d C | enabled=%s | status=0x%04X | faults=%s | age=%lu ms\r\n",
-                    (unsigned long)now, 'A' + i, (unsigned)motor->id, angle, speed, torque,
+                    (unsigned long)now, motor->axis_label, (unsigned)motor->display_id, angle, speed, torque,
                     (int)motor->feedback_temperature_c, (status & 1U) != 0U ? "ON" : "OFF",
                     (unsigned)status, faults, (unsigned long)age);
     }
     if (n < 0 || (size_t)n >= sizeof(message) - used) return;
     used += (size_t)n;
   }
-  /* A/B/C/D/E/F share one timestamp; enqueue the complete report atomically, never wait for USB. */
+  /* All axes share one timestamp; enqueue the complete report atomically, never wait for USB. */
   (void)UsbMotor_Send(message, (uint32_t)used);
 }
 
@@ -1773,7 +2016,7 @@ static int Motorevo_CheckMotionPositionLimits(void)
     if (Motorevo_PositionOutsideLimits(&motor_states[i]))
     {
       char error[] = "ERR POS_LIMIT A\r\n";
-      error[14] = (char)('A' + i);
+      error[14] = motor_states[i].axis_label;
       Motorevo_UsbError(error);
       return 0;
     }
@@ -1945,6 +2188,7 @@ static void Motorevo_StartDriveZero(uint8_t axis, uint32_t now)
     return;
   }
   MotorState_t *motor = &motor_states[axis];
+  FDCAN_HandleTypeDef *hfdcan = Motorevo_BusHandle(motor->bus);
   if (!motor->feedback_seen || (uint32_t)(now - motor->last_feedback_tick) > MOTOR_FEEDBACK_FRESH_MS ||
       (motor->feedback_status & MOTOR_FAULT_STATUS_MASK) != 0U)
   {
@@ -1957,7 +2201,7 @@ static void Motorevo_StartDriveZero(uint8_t axis, uint32_t now)
     Motorevo_UsbError("ERR ZERO_MOVING\r\n");
     return;
   }
-  if (Motorevo_Send8((uint16_t)(0x100U + motor->id), data) != HAL_OK)
+  if (Motorevo_Send8(motor->bus, (uint16_t)(0x100U + motor->id), data) != HAL_OK)
   {
     Motorevo_UsbError("ERR ZERO_TX\r\n");
     return;
@@ -1965,7 +2209,7 @@ static void Motorevo_StartDriveZero(uint8_t axis, uint32_t now)
 
   motor->control_output_suspended = 1U;
   motor_usb_zero.axis_number = axis + 1U;
-  motor_usb_zero.tx_buffer = HAL_FDCAN_GetLatestTxFifoQRequestBuffer(&hfdcan1);
+  motor_usb_zero.tx_buffer = HAL_FDCAN_GetLatestTxFifoQRequestBuffer(hfdcan);
   motor_usb_zero.phase_tick = now;
   motor_usb_zero.abort_requested = 0U;
 }
@@ -1976,21 +2220,22 @@ static void Motorevo_ServiceDriveZero(uint32_t now)
 
   uint8_t axis = motor_usb_zero.axis_number - 1U;
   MotorState_t *motor = &motor_states[axis];
+  FDCAN_HandleTypeDef *hfdcan = Motorevo_BusHandle(motor->bus);
   uint32_t elapsed = now - motor_usb_zero.phase_tick;
   uint32_t buffer = motor_usb_zero.tx_buffer;
   if (buffer != 0U)
   {
-    if (HAL_FDCAN_IsTxBufferMessagePending(&hfdcan1, buffer))
+    if (HAL_FDCAN_IsTxBufferMessagePending(hfdcan, buffer))
     {
       if (elapsed >= MOTOR_ZERO_TX_TIMEOUT_MS && !motor_usb_zero.abort_requested)
       {
         /* Auto-retransmission must not leave a late Flash write queued. */
-        motor_usb_zero.abort_requested = HAL_FDCAN_AbortTxRequest(&hfdcan1, buffer) == HAL_OK;
+        motor_usb_zero.abort_requested = HAL_FDCAN_AbortTxRequest(hfdcan, buffer) == HAL_OK;
       }
       return;
     }
     motor_usb_zero.tx_buffer = 0U;
-    if ((hfdcan1.Instance->TXBTO & buffer) == 0U)
+    if ((hfdcan->Instance->TXBTO & buffer) == 0U)
     {
       motor_usb_zero.axis_number = 0U;
       Motorevo_UsbError("ERR ZERO_TX\r\n");
@@ -2002,6 +2247,7 @@ static void Motorevo_ServiceDriveZero(uint32_t now)
     motor->feedback_seen = 0U;
     motor->zero_stationary = 0U;
     motor->velocity_mode = 0U;
+    motor->position_speed_mode = 0U;
     motor->velocity_command_rad_s = 0.0f;
     motor->target_position_deg = motor->target_position_rad = motor->command_position_rad = 0.0f;
     Motorevo_ResetPositionReference(motor);
@@ -2020,7 +2266,7 @@ static void Motorevo_ServiceDriveZero(uint32_t now)
       fabsf(motor->feedback_velocity_rad_s) <= MOTOR_ZERO_STATIONARY_RAD_S)
   {
     char result[] = "OK ZERO A FLASH\r\n";
-    result[8] = (char)('A' + axis);
+    result[8] = motor->axis_label;
     motor_usb_zero.axis_number = 0U;
     Motorevo_UsbError(result);
   }
@@ -2090,16 +2336,11 @@ static void Motorevo_ApplyUsbCommand(const MotorCommand *command, uint32_t now)
       max_value = MOTOR_VELOCITY_LIMIT_RAD_S / motor_states[i].gear_ratio;
       min_value = -max_value;
     }
-#if DOGH7_MOTOR1_CALIBRATION
     if (!(values[i] >= min_value && values[i] <= max_value) ||
-        (command->kind == MOTOR_COMMAND_POSITION &&
+        (command->kind == MOTOR_COMMAND_POSITION && command->has_speed != 0U &&
          !(command->speeds_rad_s[i] > 0.0f &&
            command->speeds_rad_s[i] <= MOTOR_VELOCITY_LIMIT_RAD_S / motor_states[i].gear_ratio)))
     { Motorevo_UsbError("ERR RANGE\r\n"); return; }
-#else
-    if (!(values[i] >= min_value && values[i] <= max_value))
-    { Motorevo_UsbError("ERR RANGE\r\n"); return; }
-#endif
   }
   if (!Motorevo_HasFreshFeedback(now))
   { Motorevo_UsbError("ERR FEEDBACK\r\n"); return; }
@@ -2115,11 +2356,14 @@ static void Motorevo_ApplyUsbCommand(const MotorCommand *command, uint32_t now)
     float lower = motor->position_min_deg * MOTOR_DEG_TO_RAD;
     float upper = motor->position_max_deg * MOTOR_DEG_TO_RAD;
     float actual = motor->feedback_position_rad;
+    uint8_t next_velocity_mode = command->kind == MOTOR_COMMAND_VELOCITY ? 1U : 0U;
+    uint8_t next_position_speed_mode =
+        (command->kind == MOTOR_COMMAND_POSITION && command->has_speed != 0U) ? 1U : 0U;
     int entered_margin = (actual < lower && motor->command_position_rad >= lower) ||
                          (actual > upper && motor->command_position_rad <= upper);
     if (motor_usb_motion_active == 0U || entered_margin ||
-        (command->kind == MOTOR_COMMAND_VELOCITY && motor->velocity_mode == 0U) ||
-        (command->kind == MOTOR_COMMAND_POSITION && motor->velocity_mode != 0U))
+        motor->velocity_mode != next_velocity_mode ||
+        (next_velocity_mode == 0U && motor->position_speed_mode != next_position_speed_mode))
     {
       float position = Motorevo_Clamp(actual, lower - MOTOR_POSITION_MARGIN_RAD,
                                              upper + MOTOR_POSITION_MARGIN_RAD);
@@ -2129,18 +2373,22 @@ static void Motorevo_ApplyUsbCommand(const MotorCommand *command, uint32_t now)
     }
     motor->control_output_suspended = 0U;
     /* 速度目标保持有效，由 5 ms 控制周期持续积分；不依赖 USB 重发频率。 */
-    motor->velocity_mode = command->kind == MOTOR_COMMAND_VELOCITY;
+    motor->velocity_mode = next_velocity_mode;
+    motor->position_speed_mode = next_position_speed_mode;
     motor->velocity_command_rad_s = motor->velocity_mode ? values[i] : 0.0f;
     if (motor->velocity_mode == 0U)
     {
       motor->target_position_deg = values[i];
       motor->target_position_rad = values[i] * MOTOR_DEG_TO_RAD;
-#if DOGH7_MOTOR1_CALIBRATION
-      motor->position_speed_rad_s = command->speeds_rad_s[i];
-#else
-      motor->command_position_rad = motor->target_position_rad;
-      motor->command_velocity_rad_s = 0.0f;
-#endif
+      if (motor->position_speed_mode != 0U)
+      {
+        motor->position_speed_rad_s = command->speeds_rad_s[i];
+      }
+      else
+      {
+        motor->command_position_rad = motor->target_position_rad;
+        motor->command_velocity_rad_s = 0.0f;
+      }
     }
   }
 #if DOGH7_MOTOR1_CALIBRATION

@@ -414,6 +414,19 @@ def format_six_axis_position_command(
     return "".join(parts) + "Z"
 
 
+def format_twelve_axis_position_command(
+    angles_deg: Tuple[float, ...],
+) -> str:
+    """Format a DogH7 12-axis direct MIT PD position USB command string (A..F, a..f, no V field)."""
+    if len(angles_deg) != 12:
+        raise ValueError(f"12 轴指令需要 12 个角度，当前收到 {len(angles_deg)} 个")
+    parts = []
+    for axis, angle in zip("ABCDEFabcdef", angles_deg):
+        clean_angle = 0.0 if abs(angle) < 1e-6 else angle
+        parts.append(f"{axis}L{clean_angle:.2f}")
+    return "".join(parts) + "Z"
+
+
 def format_six_axis_command(
     angles_deg: Tuple[float, float, float, float, float, float],
     speeds_rad_s: Tuple[float, float, float, float, float, float],

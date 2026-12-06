@@ -1,10 +1,10 @@
 /* Actual calibration command handlers, CDC callbacks, startup and broadcast. */
 #include "main.h"
-static HAL_StatusTypeDef Motorevo_SendFrame(uint16_t id, uint32_t length, const uint8_t *data);
-static HAL_StatusTypeDef Motorevo_Enable(uint8_t id);
-HAL_StatusTypeDef Motorevo_Disable(uint8_t id);
-static HAL_StatusTypeDef Motorevo_SetControlModeMit(uint8_t id);
-static HAL_StatusTypeDef Motorevo_ClearFault(uint8_t id);
+static HAL_StatusTypeDef Motorevo_SendFrame(uint8_t bus, uint16_t id, uint32_t length, const uint8_t *data);
+static HAL_StatusTypeDef Motorevo_Enable(uint8_t bus, uint8_t id);
+HAL_StatusTypeDef Motorevo_Disable(uint8_t bus, uint8_t id);
+static HAL_StatusTypeDef Motorevo_SetControlModeMit(uint8_t bus, uint8_t id);
+static HAL_StatusTypeDef Motorevo_ClearFault(uint8_t bus, uint8_t id);
 #include "usb_motor_fixture.h"
 #include "motor_can_under_test.inc"
 
@@ -16,16 +16,16 @@ HAL_StatusTypeDef HAL_FDCAN_GetProtocolStatus(const void *h, FDCAN_ProtocolStatu
 HAL_StatusTypeDef HAL_FDCAN_GetErrorCounters(const void *h, FDCAN_ErrorCountersTypeDef *counters)
 { assert(h == &hfdcan1); *counters = (FDCAN_ErrorCountersTypeDef){0}; return HAL_OK; }
 void HAL_Delay(uint32_t ms) { tick += ms; }
-static HAL_StatusTypeDef Motorevo_Enable(uint8_t id)
-{ assert(id==1); enables++; return HAL_OK; }
-HAL_StatusTypeDef Motorevo_Disable(uint8_t id)
-{ assert(id==1); disables++; return HAL_OK; }
-static HAL_StatusTypeDef Motorevo_SetControlModeMit(uint8_t id)
-{ assert(id==1); modes++; return HAL_OK; }
-static HAL_StatusTypeDef Motorevo_ClearFault(uint8_t id)
-{ assert(id==1); clears++; return HAL_OK; }
-static HAL_StatusTypeDef Motorevo_SendFrame(uint16_t id, uint32_t length, const uint8_t *data)
-{ assert(id==0x20 && length==64); memcpy(transmitted,data,64); return HAL_OK; }
+static HAL_StatusTypeDef Motorevo_Enable(uint8_t bus, uint8_t id)
+{ assert(bus==0 && id==1); enables++; return HAL_OK; }
+HAL_StatusTypeDef Motorevo_Disable(uint8_t bus, uint8_t id)
+{ assert(bus==0 && id==1); disables++; return HAL_OK; }
+static HAL_StatusTypeDef Motorevo_SetControlModeMit(uint8_t bus, uint8_t id)
+{ assert(bus==0 && id==1); modes++; return HAL_OK; }
+static HAL_StatusTypeDef Motorevo_ClearFault(uint8_t bus, uint8_t id)
+{ assert(bus==0 && id==1); clears++; return HAL_OK; }
+static HAL_StatusTypeDef Motorevo_SendFrame(uint8_t bus, uint16_t id, uint32_t length, const uint8_t *data)
+{ assert(bus==0 && id==0x20 && length==64); memcpy(transmitted,data,64); return HAL_OK; }
 
 static void near(float a,float b) { assert(fabsf(a-b)<.0002f); }
 static void service(void) { Motorevo_ServiceUsb(tick); drain_tx(); }
@@ -71,7 +71,7 @@ static void can_feedback(float angle,float speed,float torque)
   uint16_t t=Motorevo_MapU12(torque,m->range->torque_min,m->range->torque_max);
   uint8_t data[8]={p>>8,p,v>>4,((v&15)<<4)|(t>>8),t,65,0,1};
   FDCAN_RxHeaderTypeDef header={FDCAN_STANDARD_ID,FDCAN_DATA_FRAME,FDCAN_DLC_BYTES_8,1};
-  Motorevo_ProcessFeedbackFrame(&header,data);
+  Motorevo_ProcessFeedbackFrame(0, &header, data);
 }
 static void test_motion_torque_log(void)
 {
@@ -464,8 +464,8 @@ int main(void)
   assert(!motor_usb_control_started && enables == 1);
   motor_usb_ready=1;
   Motorevo_RunControlCycle(tick);assert_only_slot1();
-  assert(Motorevo_FindMotorIndex(1)==0);
-  for(unsigned id=2;id<=6;id++) assert(Motorevo_FindMotorIndex(id)==-1);
+  assert(Motorevo_FindMotorIndex(0, 1)==0);
+  for(unsigned id=2;id<=6;id++) assert(Motorevo_FindMotorIndex(0, id)==-1);
   command("QZ");assert(strstr(output,"MODE MOTOR1_CALIBRATION\r\n"));
   assert(strstr(output,MOTOR1_GEAR_RATIO==1.0f ? "CAL A gear=+1.000" : "CAL A gear=+3.000"));
   assert(strstr(output,"auto_zero=OFF | home_v_max=0.300 rad/s | logic=STOP_ON_CONTACT"));
@@ -505,7 +505,7 @@ int main(void)
   uint16_t raw=Motorevo_MapU16(30*MOTOR1_GEAR_RATIO*MOTOR_DEG_TO_RAD,-12.5f,12.5f);
   uint8_t bytes[8]={(uint8_t)(raw>>8),(uint8_t)raw,0x7f,0xf7,0xff,65,0,1};
   FDCAN_RxHeaderTypeDef header={FDCAN_STANDARD_ID,FDCAN_DATA_FRAME,FDCAN_DLC_BYTES_8,1};
-  Motorevo_ProcessFeedbackFrame(&header,bytes);
+  Motorevo_ProcessFeedbackFrame(0, &header, bytes);
   assert(fabsf(motor_states[0].feedback_position_rad)<.0002f);
   command("AL1V.03Z");assert(!strstr(output,"ERR "));
   for(unsigned n=0;n<150;n++)

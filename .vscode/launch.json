@@ -99,6 +99,43 @@
             "runToEntryPoint": "",
             "breakAfterReset": false,
             "showDevDebugOutput": "raw"
+        },
+        {
+            "name": "USB Motor control with DAP-WL-ESP",
+            "type": "cortex-debug",
+            "request": "launch",
+            "cwd": "${workspaceFolder}",
+            "executable": "${workspaceFolder}/build/Debug/DogH7.elf",
+            "servertype": "openocd",
+            "device": "STM32H743ZI",
+            "serverpath": "${env:HOME}/.local/share/dogh7-tools/xpack-openocd/bin/openocd",
+            "gdbPath": "${env:HOME}/.local/share/dogh7-tools/bin/gdb-multiarch",
+            "armToolchainPath": "${env:HOME}/.local/share/dogh7-tools/bin",
+            "configFiles": [
+                "${workspaceFolder}/openocd-dap.cfg"
+            ],
+            "preLaunchTask": "build",
+            "runToEntryPoint": "",
+            "breakAfterReset": false,
+            "showDevDebugOutput": "raw"
+        },
+        {
+            "name": "Debug with DAP-WL-ESP",
+            "type": "cortex-debug",
+            "request": "launch",
+            "cwd": "${workspaceFolder}",
+            "executable": "${workspaceFolder}/build/Debug/DogH7.elf",
+            "servertype": "openocd",
+            "device": "STM32H743ZI",
+            "serverpath": "${env:HOME}/.local/share/dogh7-tools/xpack-openocd/bin/openocd",
+            "gdbPath": "${env:HOME}/.local/share/dogh7-tools/bin/gdb-multiarch",
+            "armToolchainPath": "${env:HOME}/.local/share/dogh7-tools/bin",
+            "configFiles": [
+                "${workspaceFolder}/openocd-dap.cfg"
+            ],
+            "preLaunchTask": "build",
+            "runToEntryPoint": "main",
+            "showDevDebugOutput": "raw"
         }
     ]
 }

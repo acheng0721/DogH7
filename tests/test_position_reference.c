@@ -25,6 +25,7 @@ static MotorState_t axis(unsigned index, float start, float target)
   motor.command_position_rad = start * MOTOR_DEG_TO_RAD;
   motor.target_position_rad = target * MOTOR_DEG_TO_RAD;
   motor.velocity_mode = 0;
+  motor.position_speed_mode = 1;
   Motorevo_ResetPositionReference(&motor);
   return motor;
 }

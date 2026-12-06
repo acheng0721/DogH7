@@ -34,14 +34,14 @@ from leg_kinematics import (
     GaitPlan,
     RightRearLegGeometry,
     build_gait_plan,
-    format_six_axis_position_command,
+    format_twelve_axis_position_command,
 )
 from usb_cdc import UsbCdcPort
 from usb_motor import AXES, POSITION_LIMITS, validate, write_all
 
 
 FEEDBACK_OK_RE = re.compile(
-    r"^\[(?P<ms>\d+)\s+ms\]\s+(?P<axis>[A-F])\(id=(?P<id>[1-6])\)\s+"
+    r"^\[(?P<ms>\d+)\s+ms\]\s+(?P<axis>[A-Fa-f])\(id=(?P<id>1[0-2]|[1-9])\)\s+"
     r"angle=(?P<angle>[+-]?\d+(?:\.\d+)?)\s+deg\s+\|\s+"
     r"speed=(?P<speed>[+-]?\d+(?:\.\d+)?)\s+rad/s\s+\|\s+"
     r"torque_motor=(?P<torque>[+-]?\d+(?:\.\d+)?)\s+Nm\s+\|\s+"
@@ -52,7 +52,7 @@ FEEDBACK_OK_RE = re.compile(
     r"age=(?P<age>\d+)\s+ms$"
 )
 FEEDBACK_BAD_RE = re.compile(
-    r"^\[(?P<ms>\d+)\s+ms\]\s+(?P<axis>[A-F])\(id=(?P<id>[1-6])\)\s+(?P<state>NO_DATA|STALE.*)$"
+    r"^\[(?P<ms>\d+)\s+ms\]\s+(?P<axis>[A-Fa-f])\(id=(?P<id>1[0-2]|[1-9])\)\s+(?P<state>NO_DATA|STALE.*)$"
 )
 
 
@@ -117,14 +117,14 @@ def clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
 
 
-def assemble_six_axes(
+def assemble_twelve_axes(
     motor_group: str,
     active_vals: Tuple[float, float, float],
     other_vals: Tuple[float, float, float],
-) -> Tuple[float, float, float, float, float, float]:
-    if motor_group == "abc":
-        return (*active_vals, *other_vals)
-    return (*other_vals, *active_vals)
+    rear_vals: Tuple[float, float, float, float, float, float] = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+) -> Tuple[float, ...]:
+    front = (*active_vals, *other_vals) if motor_group == "abc" else (*other_vals, *active_vals)
+    return (*front, *rear_vals)
 
 
 class GaitDiagnosticsLogger:
@@ -330,11 +330,11 @@ class UsbFeedbackReader:
             fb = parse_feedback_line(text, now)
             if fb is not None:
                 self.latest[fb.axis] = fb
-                if fb.axis == "F" and self.on_block is not None and len(self.latest) == 6:
+                if fb.axis == "f" and self.on_block is not None and len(self.latest) == len(AXES):
                     if all(self.latest[ax].mcu_ms == fb.mcu_ms for ax in AXES):
                         self.on_block(now, self.latest)
-        if len(self.buffer) > 8192:
-            raise RuntimeError("USB 接收缓冲异常（未收到有效换行帧），请确认已烧录六电机固件")
+        if len(self.buffer) > 16384:
+            raise RuntimeError("USB 接收缓冲异常（未收到有效换行帧），请确认已烧录 12 电机固件")
         return lines
 
     def check_health(self, require_all_axes: bool = True) -> None:
@@ -389,20 +389,20 @@ def query_initial_state(link: UsbCdcPort, reader: UsbFeedbackReader, timeout_s: 
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         reader.poll(min(0.05, deadline - time.monotonic()))
-        if len(reader.latest) == 6:
+        if len(reader.latest) == len(AXES):
             reader.check_health(require_all_axes=True)
             return dict(reader.latest)
     missing = [a for a in AXES if a not in reader.latest]
     raise TimeoutError(
-        f"等待 QZ 六轴反馈超时（缺少：{','.join(missing)}）；请检查供电、CAN 总线及六电机固件"
+        f"等待 QZ 12 轴反馈超时（缺少：{','.join(missing)}）；请检查供电、双路 CAN FD 总线及 12 电机固件"
     )
 
 
-def send_six_axis_target(
+def send_twelve_axis_target(
     link: UsbCdcPort,
-    angles_deg: Tuple[float, float, float, float, float, float],
+    angles_deg: Tuple[float, ...],
 ) -> str:
-    cmd = format_six_axis_position_command(angles_deg)
+    cmd = format_twelve_axis_position_command(angles_deg)
     validate(cmd, single_axis=False)
     write_all(link.fd, cmd.encode("ascii"))
     return cmd
@@ -414,20 +414,21 @@ def move_to_start_pose(
     motor_group: str,
     target_active: Tuple[float, float, float],
     hold_other: Tuple[float, float, float],
+    hold_rear: Tuple[float, float, float, float, float, float],
     init_speed_rad_s: float,
     tolerance_deg: float = 2.5,
     ramp_rate_hz: float = 50.0,
 ) -> None:
     """Smoothly interpolate in small steps to the start pose (required for direct MIT PD mode)."""
     active_axes = ("A", "B", "C") if motor_group == "abc" else ("D", "E", "F")
-    final_angles = assemble_six_axes(motor_group, target_active, hold_other)
+    final_angles = assemble_twelve_axes(motor_group, target_active, hold_other, hold_rear)
     initial = reader.latest
     start_angles = tuple(
         clamp(initial[axis].angle_deg, low, high)
         for axis, (low, high) in zip(AXES, POSITION_LIMITS)
     )
     max_delta_deg = max(
-        abs(final_angles[i] - start_angles[i]) for i in range(6)
+        abs(final_angles[i] - start_angles[i]) for i in range(len(AXES))
     )
     est_time = math.radians(max_delta_deg) / init_speed_rad_s
     ramp_dt = 1.0 / ramp_rate_hz
@@ -454,9 +455,9 @@ def move_to_start_pose(
         alpha = step / ramp_steps
         interp_angles = tuple(
             start_angles[i] + (final_angles[i] - start_angles[i]) * alpha
-            for i in range(6)
+            for i in range(len(AXES))
         )
-        send_six_axis_target(link, interp_angles)  # type: ignore[arg-type]
+        send_twelve_axis_target(link, interp_angles)
         reader.poll(0.0)
         reader.check_health(require_all_axes=True)
 
@@ -693,15 +694,15 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.dry_run:
         hold_other = explicit_hold_other if explicit_hold_other is not None else (0.0, 0.0, 0.0)
-        print("\n=== Dry-Run 示例 USB 指令（MIT PD 无 V 协议，未连接硬件）===")
+        print("\n=== Dry-Run 示例 USB 指令（12 轴 MIT PD 无 V 协议，未连接硬件）===")
         for idx in (0, len(plan.waypoints) // 4, len(plan.waypoints) // 2, 3 * len(plan.waypoints) // 4):
             w = plan.waypoints[idx]
-            angles = assemble_six_axes(
+            angles = assemble_twelve_axes(
                 args.motor_group,
                 (w.knee_deg, w.hip_pitch_deg, w.hip_roll_deg),
                 hold_other,
             )
-            cmd = format_six_axis_position_command(angles)
+            cmd = format_twelve_axis_position_command(angles)
             validate(cmd, single_axis=False)
             print(
                 f"  step={w.index:3d} phase={w.phase:.2f} foot=({w.x_m*1000:+6.1f},{w.z_m*1000:+6.1f})mm -> {cmd}"
@@ -738,8 +739,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                 clamp(initial[axis].angle_deg, low, high)
                 for axis, (low, high) in zip(other_axes, POSITION_LIMITS[:3])
             )  # type: ignore[assignment]
+        hold_rear = tuple(
+            clamp(initial[axis].angle_deg, low, high)
+            for axis, (low, high) in zip("abcdef", POSITION_LIMITS[6:])
+        )  # type: ignore[assignment]
         print(
-            f"另一条腿 {''.join(other_axes)} 保持角度: "
+            f"另一条前腿 {''.join(other_axes)} 保持角度: "
             f"{other_axes[0]}={hold_other[0]:.2f}°, {other_axes[1]}={hold_other[1]:.2f}°, {other_axes[2]}={hold_other[2]:.2f}°",
             flush=True,
         )
@@ -754,6 +759,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             motor_group=args.motor_group,
             target_active=(w0.knee_deg, w0.hip_pitch_deg, w0.hip_roll_deg),
             hold_other=hold_other,
+            hold_rear=hold_rear,
             init_speed_rad_s=args.init_speed,
         )
 
@@ -793,9 +799,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
             w = plan.waypoints[step_idx % steps_per_cycle]
             nominal_angles = (w.knee_deg, w.hip_pitch_deg, w.hip_roll_deg)
-            angles = assemble_six_axes(args.motor_group, nominal_angles, hold_other)
+            angles = assemble_twelve_axes(args.motor_group, nominal_angles, hold_other, hold_rear)
             tx_start = time.monotonic()
-            send_six_axis_target(link, angles)
+            send_twelve_axis_target(link, angles)
             tx_end = time.monotonic()
             if logger is not None:
                 logger.log_cmd(
