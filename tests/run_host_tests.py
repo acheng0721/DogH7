@@ -30,8 +30,10 @@ def function(name):
 names = [
     "Motorevo_FindMotorIndex", "Motorevo_Clamp", "Motorevo_MapU16",
     "Motorevo_UnmapU16", "Motorevo_UnmapU12", "Motorevo_MapU12", "Motorevo_PackMit",
+    "Motorevo_PackRawMit",
     "Motorevo_ProcessFeedbackFrame", "Motorevo_ResetPositionReference",
     "Motorevo_StepPositionReference", "Motorevo_RunMotorControl", "Motorevo_PositionOutsideLimits",
+    "Motorevo_TorqueOutsideLimit",
 ]
 
 with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
@@ -44,6 +46,15 @@ with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
         "-lm", "-o", str(homing_binary),
     ], check=True)
     subprocess.run([str(homing_binary)], check=True)
+
+    vl53l0x_binary = directory / "test_vl53l0x"
+    subprocess.run([
+        "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+        "-fno-omit-frame-pointer", "-I", str(ROOT / "Core/Inc"),
+        str(ROOT / "tests/test_vl53l0x.c"), str(ROOT / "Core/Src/vl53l0x.c"),
+        "-o", str(vl53l0x_binary),
+    ], check=True)
+    subprocess.run([str(vl53l0x_binary)], check=True)
     generated = ('#include "motor_velocity_reference.h"\n' + section("PD") + section("PV")
                  + "\n".join(map(function, names)))
     (directory / "motor_control_under_test.inc").write_text(generated)
@@ -62,6 +73,7 @@ with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
     subprocess.run([
         "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
         "-Wno-unused-variable", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+        "-DDOGH7_HOST_TEST=1", "-DDOGH7_VL53L0X_ONLY_LOG=0",
         "-I", str(ROOT / "tests/mocks"), "-I", str(ROOT / "Core/Inc"),
         "-I", str(directory), str(ROOT / "tests/test_motor_control.c"),
         "-lm", "-o", str(binary),
@@ -72,6 +84,7 @@ with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
     subprocess.run([
         "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
         "-Wno-unused-variable", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+        "-DDOGH7_HOST_TEST=1", "-DDOGH7_VL53L0X_ONLY_LOG=0",
         "-DDOGH7_MOTOR1_CALIBRATION=1",
         "-I", str(ROOT / "tests/mocks"), "-I", str(ROOT / "Core/Inc"),
         "-I", str(directory), str(ROOT / "tests/test_position_reference.c"),
@@ -83,6 +96,7 @@ with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
     subprocess.run([
         "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
         "-Wno-unused-variable", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+        "-DDOGH7_HOST_TEST=1", "-DDOGH7_VL53L0X_ONLY_LOG=0",
         "-I", str(ROOT / "tests/mocks"), "-I", str(ROOT / "Core/Inc"),
         "-I", str(directory), str(ROOT / "tests/test_position_speed.c"),
         "-lm", "-o", str(position_binary),
@@ -104,6 +118,7 @@ with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
         "Motorevo_HasFreshFeedback", "Motorevo_HoldPosition",
         "Motorevo_FormatFeedbackValue", "Motorevo_FormatFaults", "Motorevo_ReportFeedback",
         "Motorevo_UsbError", "Motorevo_CheckMotionPositionLimits",
+        "Motorevo_CheckActiveMotionPositionLimits",
         "Motorevo_StartDriveZero", "Motorevo_ServiceDriveZero",
         "Motorevo_ApplyUsbCommand", "Motorevo_ServiceUsb",
     ]
@@ -112,15 +127,16 @@ with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
                         "Motorevo_RunHoming", "Motorevo_ReportTorque"]
     usb_functions_text = bus_handle_guard + "\n".join(map(function, usb_functions[:4]))
     usb_functions_text += "\n#if DOGH7_MOTOR1_CALIBRATION\n" + function("Motorevo_ReportHomingStatus") + "\n#endif\n"
-    usb_functions_text += "\n" + "\n".join(map(function, usb_functions[4:7]))
+    usb_functions_text += "\n" + "\n".join(map(function, usb_functions[4:8]))
     usb_functions_text += "\n" + function("Motorevo_ReportCommandFeedback")
     usb_functions_text += "\n#if DOGH7_MOTOR1_CALIBRATION\n" + "\n".join(map(function, homing_functions)) + "\n#endif\n"
-    usb_functions_text += "\n".join(map(function, usb_functions[7:]))
+    usb_functions_text += "\n".join(map(function, usb_functions[8:]))
     (directory / "usb_motor_under_test.inc").write_text(generated + "\n" + usb_functions_text)
     motor_binary = directory / "test_usb_motor"
     subprocess.run([
         "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
         "-Wno-unused-variable", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+        "-DDOGH7_HOST_TEST=1", "-DDOGH7_VL53L0X_ONLY_LOG=0",
         "-DDOGH7_ECHO_DEMO=0", "-I", str(ROOT / "tests/usb_mocks"),
         "-I", str(ROOT / "tests/mocks"), "-I", str(ROOT / "Core/Inc"),
         "-I", str(ROOT / "USB_DEVICE/App"), "-I", str(directory),
@@ -136,6 +152,7 @@ with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
         subprocess.run([
             "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
             "-Wno-unused-variable", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+            "-DDOGH7_HOST_TEST=1", "-DDOGH7_VL53L0X_ONLY_LOG=0",
             "-DDOGH7_ECHO_DEMO=0", "-DDOGH7_MOTOR1_CALIBRATION=1",
             f"-DMOTOR1_CALIBRATION_GEAR_RATIO={gear}",
             "-I", str(ROOT / "tests/usb_mocks"), "-I", str(ROOT / "tests/mocks"),
