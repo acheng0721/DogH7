@@ -335,8 +335,8 @@ def run_ros_viewer(
         # Compute URDF joint angles (rad) for the other 3 legs.
         if others_pose == "stand":
             other_q1 = 0.0
-            other_q2 = math.radians(-w0.hip_pitch_deg)
-            other_q3 = math.radians(geom.knee_zero_urdf_deg - w0.knee_deg)
+            other_q2 = math.radians(w0.hip_pitch_deg)
+            other_q3 = math.radians(w0.knee_deg)
         else:
             other_q1 = other_q2 = other_q3 = 0.0
 
@@ -385,8 +385,8 @@ def run_ros_viewer(
                 w = plan.waypoints[idx]
 
                 q1_rr = math.radians(geom.roll_sign * w.hip_roll_deg)
-                q2_rr = math.radians(-w.hip_pitch_deg)
-                q3_rr = math.radians(geom.knee_zero_urdf_deg - w.knee_deg)
+                q2_rr = math.radians(w.hip_pitch_deg)
+                q3_rr = math.radians(w.knee_deg)
 
                 stamp = node.get_clock().now().to_msg()
                 js = JointState()

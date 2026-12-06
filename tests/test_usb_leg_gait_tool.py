@@ -39,34 +39,33 @@ POS_CMD_RE = re.compile(
 class LegKinematicsTest(unittest.TestCase):
     def test_urdf_zero_and_reference_poses(self):
         geom = RightRearLegGeometry()
-        # knee=60, hip_pitch=0, hip_roll=0 corresponds to URDF (q1=0, q2=0, q3=0).
-        x, y, z = fk_right_rear(60.0, 0.0, 0.0, geom)
+        # Native URDF angles: knee=0, hip_pitch=0, hip_roll=0 corresponds directly to URDF (q1=0, q2=0, q3=0).
+        x, y, z = fk_right_rear(0.0, 0.0, 0.0, geom)
         self.assertAlmostEqual(x, 0.16635, places=4)
         self.assertAlmostEqual(y, -0.05951, places=5)
         self.assertAlmostEqual(z, -0.21375, places=4)
 
-        # knee=60, hip_pitch=30, hip_roll=0 corresponds to URDF (q1=0, q2=-30 deg, q3=0).
-        x2, y2, z2 = fk_right_rear(60.0, 30.0, 0.0, geom)
+        # knee=0, hip_pitch=-30, hip_roll=0 corresponds directly to URDF (q1=0, q2=-30 deg, q3=0).
+        x2, y2, z2 = fk_right_rear(0.0, -30.0, 0.0, geom)
         self.assertAlmostEqual(x2, 0.0372, places=3)
         self.assertAlmostEqual(y2, -0.05951, places=5)
         self.assertAlmostEqual(z2, -0.2683, places=3)
 
     def test_fk_ik_roundtrip_3d(self):
         for roll_sign in (1.0, -1.0):
-            for knee_zero in (55.0, 60.0):
-                geom = RightRearLegGeometry(knee_zero_urdf_deg=knee_zero, roll_sign=roll_sign)
-                for knee, hip_p, hip_r in (
-                    (45.0, 40.0, 0.0),
-                    (30.0, 50.0, 15.0),
-                    (75.0, 25.0, -20.0),
-                    (52.0, 42.0, 0.0),
-                    (20.0, 60.0, 10.0),
-                ):
-                    xyz = fk_right_rear(knee, hip_p, hip_r, geom)
-                    k2, p2, r2 = ik_right_rear(*xyz, geom=geom)
-                    self.assertAlmostEqual(k2, knee, places=7)
-                    self.assertAlmostEqual(p2, hip_p, places=7)
-                    self.assertAlmostEqual(r2, hip_r, places=7)
+            geom = RightRearLegGeometry(roll_sign=roll_sign)
+            for knee, hip_p, hip_r in (
+                (15.0, -40.0, 0.0),
+                (30.0, -50.0, 15.0),
+                (-15.0, -25.0, -20.0),
+                (10.26, -42.75, 0.0),
+                (40.0, -60.0, 10.0),
+            ):
+                xyz = fk_right_rear(knee, hip_p, hip_r, geom)
+                k2, p2, r2 = ik_right_rear(*xyz, geom=geom)
+                self.assertAlmostEqual(k2, knee, places=7)
+                self.assertAlmostEqual(p2, hip_p, places=7)
+                self.assertAlmostEqual(r2, hip_r, places=7)
 
     def test_default_gait_plan_valid_and_within_dogh7_limits(self):
         cases = (
@@ -102,7 +101,7 @@ class LegKinematicsTest(unittest.TestCase):
                     self.assertGreater(vel, 0.0)
                     self.assertLessEqual(vel, limit)
                 cmd = format_twelve_axis_position_command(
-                    (w.knee_deg, w.hip_pitch_deg, w.hip_roll_deg, 10.0, 20.0, -5.0,
+                    (w.knee_deg, w.hip_pitch_deg, w.hip_roll_deg, 10.0, -20.0, -5.0,
                      0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
                 )
                 self.assertEqual(validate(cmd), cmd)
@@ -216,7 +215,7 @@ class UsbLegGaitToolTest(unittest.TestCase):
         process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         captured = bytearray()
         rx_buf = ""
-        current_angles = [40.0, 35.0, 0.0, 12.5, 25.0, -5.0, 5.0, 10.0, -2.0, 8.0, 12.0, 3.0]
+        current_angles = [20.0, -35.0, 0.0, 12.5, -25.0, -5.0, 5.0, -10.0, -2.0, 8.0, -12.0, 3.0]
         parsed_pos_cmds = []
         deadline = time.monotonic() + 8.0
         try:
@@ -260,7 +259,7 @@ class UsbLegGaitToolTest(unittest.TestCase):
         cmds = self._run_pty_cycle("abc")
         for vals in cmds:
             self.assertAlmostEqual(vals[3], 12.5, places=2)
-            self.assertAlmostEqual(vals[4], 25.0, places=2)
+            self.assertAlmostEqual(vals[4], -25.0, places=2)
             self.assertAlmostEqual(vals[5], -5.0, places=2)
         a_vals = [v[0] for v in cmds[1:]]
         b_vals = [v[1] for v in cmds[1:]]
@@ -301,7 +300,7 @@ class UsbLegGaitToolTest(unittest.TestCase):
         )
         captured = bytearray()
         rx_buf = ""
-        current_angles = [49.74, 42.75, 0.0, 0.0, 0.0, 0.0]
+        current_angles = [10.26, -42.75, 0.0, 0.0, 0.0, 0.0]
         pos_cmd_count = 0
         sigint_sent = False
         deadline = time.monotonic() + 8.0
@@ -343,8 +342,8 @@ class UsbLegGaitToolTest(unittest.TestCase):
     def test_pty_end_to_end_single_cycle_def_holds_abc(self):
         cmds = self._run_pty_cycle("def")
         for vals in cmds:
-            self.assertAlmostEqual(vals[0], 40.0, places=2)
-            self.assertAlmostEqual(vals[1], 35.0, places=2)
+            self.assertAlmostEqual(vals[0], 20.0, places=2)
+            self.assertAlmostEqual(vals[1], -35.0, places=2)
             self.assertAlmostEqual(vals[2], 0.0, places=2)
         d_vals = [v[3] for v in cmds[1:]]
         e_vals = [v[4] for v in cmds[1:]]
@@ -365,7 +364,7 @@ class UsbLegGaitToolTest(unittest.TestCase):
         )
         captured = bytearray()
         rx_buf = ""
-        angles = [49.74, 42.75, 0.0, 0.0, 0.0, 0.0]
+        angles = [10.26, -42.75, 0.0, 0.0, 0.0, 0.0]
         stale_injected = False
         deadline = time.monotonic() + 5.0
         try:
@@ -443,7 +442,7 @@ class UsbLegGaitToolTest(unittest.TestCase):
         )
         captured = bytearray()
         rx_buf = ""
-        angles = [45.0, 40.0, 0.0, 0.0, 0.0, 0.0]
+        angles = [15.0, -40.0, 0.0, 0.0, 0.0, 0.0]
         deadline = time.monotonic() + 5.0
         try:
             while time.monotonic() < deadline:

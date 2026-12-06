@@ -508,7 +508,7 @@ def print_plan_summary(plan: GaitPlan, motor_group: str) -> None:
     print(
         f"连杆参数 (URDF 右后): L1={g.thigh_length_m*1000:.1f} mm, L2={g.calf_length_m*1000:.1f} mm, "
         f"alpha0={math.degrees(g.calf_zero_angle_rad):.2f}°, "
-        f"{a_lbl}=0 对应 URDF q3={g.knee_zero_urdf_deg:+.1f}°"
+        f"URDF 原生角度协议（{a_lbl} 机械零位=+60.0°）"
     )
     mode_desc = f"mode={p.gait_mode}" if p.gait_mode == "ellipse" else f"mode=cycloid/{p.stance_profile}"
     print(
@@ -518,12 +518,12 @@ def print_plan_summary(plan: GaitPlan, motor_group: str) -> None:
         f"rate={plan.rate_hz:.1f} Hz ({len(plan.waypoints)} 点/周期, {mode_desc})"
     )
     print(
-        f"起始站立角 (phase=0): {a_lbl}={w0.knee_deg:.2f}°, {b_lbl}={w0.hip_pitch_deg:.2f}°, {c_lbl}={w0.hip_roll_deg:.2f}°"
+        f"起始站立角 (phase=0): {a_lbl}={w0.knee_deg:+.2f}°, {b_lbl}={w0.hip_pitch_deg:+.2f}°, {c_lbl}={w0.hip_roll_deg:+.2f}°"
     )
     print(
-        f"关节角度范围: {a_lbl}=[{plan.knee_range_deg[0]:.2f}°, {plan.knee_range_deg[1]:.2f}°] (限位 0~90°) | "
-        f"{b_lbl}=[{plan.hip_pitch_range_deg[0]:.2f}°, {plan.hip_pitch_range_deg[1]:.2f}°] (限位 0~90°) | "
-        f"{c_lbl}=[{plan.hip_roll_range_deg[0]:.2f}°, {plan.hip_roll_range_deg[1]:.2f}°] (限位 -35~35°)"
+        f"关节角度范围: {a_lbl}=[{plan.knee_range_deg[0]:+.2f}°, {plan.knee_range_deg[1]:+.2f}°] (限位 -30~60°) | "
+        f"{b_lbl}=[{plan.hip_pitch_range_deg[0]:+.2f}°, {plan.hip_pitch_range_deg[1]:+.2f}°] (限位 -90~0°) | "
+        f"{c_lbl}=[{plan.hip_roll_range_deg[0]:+.2f}°, {plan.hip_roll_range_deg[1]:+.2f}°] (限位 -35~35°)"
     )
     print(
         f"关节指令速度峰值: v{a_lbl}={plan.max_vel_rad_s[0]:.3f} rad/s (限 1.0) | "

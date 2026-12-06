@@ -9,17 +9,17 @@ from the robot URDF (Z-up, X-forward):
   - 右后3_joint (knee,      motor A/D): origin [-0.274, -0.16175, -0.180] m, axis [0, -1, 0]
   - jiaoyh foot sphere center at URDF zero: [-0.10765, -0.17451, -0.21375] m (radius ~15.4 mm)
 
-DogH7 hardware coordinate mapping for the right-rear leg (default motors A/B/C, or D/E/F):
-  - B/E (hip pitch, 0..90 deg):
+DogH7 hardware coordinate mapping (aligned 1:1 to robot.urdf in degrees):
+  - B/E/b/e (hip pitch, -90..0 deg):
       0 deg   -> thigh vertical straight down (-Z), same as URDF q2 = 0 deg.
-      > 0 deg -> thigh swings backward (knee toward -X): q2_urdf = -angle.
-  - A/D (knee with 3:1 reducer, 0..90 deg):
-      0 deg   -> calf folded tight against thigh mechanical stop
-                 (URDF upper limit q3_urdf = +60 deg by default).
-      > 0 deg -> calf extends downward/opens up: q3_urdf = knee_zero_urdf_deg - angle.
-  - C/F (hip roll, -35..+35 deg):
+      < 0 deg -> thigh swings backward (knee toward -X): q2_urdf = angle.
+  - A/D/a/d (knee with 3:1 reducer, -30..+60 deg):
+      +60 deg -> calf folded tight against thigh mechanical stop (drive mechanical zero = +60 deg).
+      0 deg   -> URDF zero pose (thigh-calf interior angle 101.5 deg).
+      < 0 deg -> calf extends further straight: q3_urdf = angle.
+  - C/F/c/f (hip roll, -35..+35 deg):
       0 deg   -> leg plane vertical (no abduction/adduction).
-      q1_urdf = roll_sign * angle (roll_sign = +1 -> positive angle swings leg outward to -Y).
+      > 0 deg -> leg swings outward (abduction): q1_urdf = roll_sign * angle.
 
 Foot coordinates (x, y, z) in this module use the right-rear leg frame:
   - x: forward from hip pitch axis (右后2_joint X = -0.274 m), +X forward
@@ -33,9 +33,9 @@ from typing import List, Tuple
 
 
 MOTOR_POSITION_LIMITS_DEG: Tuple[Tuple[float, float], ...] = (
-    (0.0, 90.0),    # Knee:      A / id=1 or D / id=4 (3:1)
-    (0.0, 90.0),    # Hip pitch: B / id=2 or E / id=5 (1:1)
-    (-35.0, 35.0),  # Hip roll:  C / id=3 or F / id=6 (1:1)
+    (-30.0, 60.0),  # Knee:      A/D/a/d (3:1, URDF q3, drive zero = +60 deg)
+    (-90.0, 0.0),   # Hip pitch: B/E/b/e (1:1, URDF q2)
+    (-35.0, 35.0),  # Hip roll:  C/F/c/f (1:1, URDF q1)
 )
 MOTOR_SPEED_LIMITS_RAD_S: Tuple[float, float, float] = (
     1.0,  # Knee (A / D)
@@ -124,10 +124,10 @@ def fk_right_rear(
     hip_roll_deg: float,
     geom: RightRearLegGeometry = RightRearLegGeometry(),
 ) -> Tuple[float, float, float]:
-    """Forward kinematics: hardware output-shaft angles (knee, hip_pitch, hip_roll) [deg] -> foot (x, y, z) [m]."""
+    """Forward kinematics: URDF-aligned joint angles (knee q3, hip_pitch q2, hip_roll q1) [deg] -> foot (x, y, z) [m]."""
     q1 = math.radians(geom.roll_sign * hip_roll_deg)
-    q2 = math.radians(-hip_pitch_deg)
-    q3 = math.radians(geom.knee_zero_urdf_deg - knee_deg)
+    q2 = math.radians(hip_pitch_deg)
+    q3 = math.radians(knee_deg)
 
     l1 = geom.thigh_length_m
     l2 = geom.calf_length_m
@@ -188,8 +188,8 @@ def ik_right_rear(
     q3 = beta - geom.calf_zero_angle_rad
 
     hip_roll_deg = math.degrees(q1) * geom.roll_sign
-    hip_pitch_deg = -math.degrees(q2)
-    knee_deg = geom.knee_zero_urdf_deg - math.degrees(q3)
+    hip_pitch_deg = math.degrees(q2)
+    knee_deg = math.degrees(q3)
     return (knee_deg, hip_pitch_deg, hip_roll_deg)
 
 
@@ -316,7 +316,7 @@ def build_gait_plan(
                     f"超出安全范围 [{safe_low:.1f}°, {safe_high:.1f}°] "
                     f"(固件限位 [{low:.1f}°, {high:.1f}°])；请减小步长/抬腿高度或调整站高 stand_z"
                 )
-        q3_urdf = geom.knee_zero_urdf_deg - joints[0]
+        q3_urdf = joints[0]
         if enforce_urdf_knee_limits and not (
             geom.urdf_knee_min_deg - 1e-6 <= q3_urdf <= geom.urdf_knee_max_deg + 1e-6
         ):
@@ -387,7 +387,7 @@ def build_gait_plan(
     k_vals = [w.knee_deg for w in waypoints]
     p_vals = [w.hip_pitch_deg for w in waypoints]
     r_vals = [w.hip_roll_deg for w in waypoints]
-    q3_vals = [geom.knee_zero_urdf_deg - k for k in k_vals]
+    q3_vals = list(k_vals)
 
     return GaitPlan(
         params=params,
@@ -409,6 +409,19 @@ def format_six_axis_position_command(
     """Format a DogH7 6-axis direct MIT PD position USB command string (no V field)."""
     parts = []
     for axis, angle in zip("ABCDEF", angles_deg):
+        clean_angle = 0.0 if abs(angle) < 1e-6 else angle
+        parts.append(f"{axis}L{clean_angle:.2f}")
+    return "".join(parts) + "Z"
+
+
+def format_twelve_axis_position_command(
+    angles_deg: Tuple[float, ...],
+) -> str:
+    """Format a DogH7 12-axis direct MIT PD position USB command string (A..F, a..f, no V field)."""
+    if len(angles_deg) != 12:
+        raise ValueError(f"12 轴指令需要 12 个角度，当前收到 {len(angles_deg)} 个")
+    parts = []
+    for axis, angle in zip("ABCDEFabcdef", angles_deg):
         clean_angle = 0.0 if abs(angle) < 1e-6 else angle
         parts.append(f"{axis}L{clean_angle:.2f}")
     return "".join(parts) + "Z"
