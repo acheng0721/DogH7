@@ -62,6 +62,8 @@ else()
         Core/Src/usb_motor.c
         Core/Src/motor_command.c
         Core/Src/vl53l0x.c
+        Core/Src/wt_imu.c
+        Core/Src/wt_imu_protocol.c
     )
 endif()
 

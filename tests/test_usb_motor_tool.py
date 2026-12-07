@@ -32,8 +32,8 @@ def position_speed(angles, speeds=(.3,) * 12):
 class UsbMotorToolTest(unittest.TestCase):
     def test_validation(self):
         for command in (POSITION_PD, POSITION_SPEED, position_pd([0] * 12),
-                        position_pd([-30, -90, -35, 60, 0, 35] * 2),
-                        position_speed([-30, -90, -35, 60, 0, 35] * 2, [1, 3, 3, 1, 3, 3] * 2),
+                        position_pd([-30, -90, -90, 60, 0, 90] * 2),
+                        position_speed([-30, -90, -90, 60, 0, 90] * 2, [1, 3, 3, 1, 3, 3] * 2),
                         "VA-1B3C3D1E-3F-3a1b-3c3d-1e3f-3Z",
                         "VA0B0C0D0E0F0a0b0c0d0e0f0Z", "SZ", "QZ"):
             self.assertEqual(validate(command), command)

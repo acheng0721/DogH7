@@ -20,6 +20,7 @@
 #include "main.h"
 #include "fdcan.h"
 #include "i2c.h"
+#include "usart.h"
 #include "usb_device.h"
 #include "gpio.h"
 
@@ -40,6 +41,9 @@
 #else
 #include "usb_motor.h"
 #include "vl53l0x.h"
+#if !DOGH7_MOTOR1_CALIBRATION && !defined(DOGH7_HOST_TEST)
+#include "wt_imu.h"
+#endif
 #endif
 
 /*
@@ -65,9 +69,21 @@
  */
 /* Temporary USB debug view: 0 restores periodic calibration telemetry. */
 #define MOTOR1_CALIBRATION_DEBUG_ONLY (1U)
-/* 1 = 仅通过 USB 打印 VL53L0X 激光测距信息并屏蔽其他串口打印，便于观察；0 = 恢复电机反馈打印。 */
+/* DOGH7_VL53L0X_ENABLE_LOG: 1 = 通过 USB 打印 VL53L0X 测距信息（单位 m）；0 = 屏蔽激光打印。
+ * DOGH7_VL53L0X_ONLY_LOG:   1 = 仅打印激光信息并屏蔽电机反馈；0 = 同时保留电机反馈打印。
+ * DOGH7_IMU_ENABLE_LOG:     1 = 在电机回传中附加 IMU 姿态/角速度打印；0 = 屏蔽 IMU 打印（后台仍持续解析）。
+ * DOGH7_IMU_ONLY_LOG:       1 = 仅打印 IMU 姿态/角速度并屏蔽 12 轴电机打印；0 = 恢复 12 轴电机打印。 */
+#ifndef DOGH7_VL53L0X_ENABLE_LOG
+#define DOGH7_VL53L0X_ENABLE_LOG    (0U)
+#endif
 #ifndef DOGH7_VL53L0X_ONLY_LOG
 #define DOGH7_VL53L0X_ONLY_LOG      (0U)
+#endif
+#ifndef DOGH7_IMU_ENABLE_LOG
+#define DOGH7_IMU_ENABLE_LOG        (0U)
+#endif
+#ifndef DOGH7_IMU_ONLY_LOG
+#define DOGH7_IMU_ONLY_LOG          (0U)
 #endif
 #define VL53L0X_POLL_PERIOD_MS      (20U)
 #define VL53L0X_REPORT_PERIOD_MS    (100U)
@@ -151,7 +167,7 @@
 /* 12 电机协议全面对齐 robot.urdf 原生关节角（单位：度）：
  *   膝关节 A/D/a/d: 贴紧大腿机械限位标零 = URDF +60°，向外展开减小，限位 [-30°, +60°]
  *   大腿   B/E/b/e: 竖直朝下标零 = URDF 0°，向后摆为负，限位 [-90°, 0°]
- *   侧摆   C/F/c/f: 腿面竖直标零 = URDF 0°，外展为正，限位 [-35°, +35°]
+ *   侧摆   C/F/c/f: 腿面竖直标零 = URDF 0°，外展为正，限位 [-90°, +90°]
  */
 #define MOTOR1_POSITION_MIN_DEG      (-30.0f)
 #define MOTOR1_POSITION_MAX_DEG      ( 60.0f)
@@ -160,8 +176,8 @@
 #define MOTOR2_POSITION_MIN_DEG      (-90.0f)
 #define MOTOR2_POSITION_MAX_DEG      (  0.0f)
 #define MOTOR2_DRIVE_ZERO_DEG        (  0.0f)
-#define MOTOR3_POSITION_MIN_DEG      (-35.0f)
-#define MOTOR3_POSITION_MAX_DEG      ( 35.0f)
+#define MOTOR3_POSITION_MIN_DEG      (-90.0f)
+#define MOTOR3_POSITION_MAX_DEG      ( 90.0f)
 #define MOTOR3_DRIVE_ZERO_DEG        (  0.0f)
 #define MOTOR_VELOCITY_LIMIT_RAD_S   ( 3.0f)  /* 电机侧速度上限；输出轴上限需除以减速比 */
 /* 位置命令按指定速度推进输出轴参考，不使用加减速规划。
@@ -244,10 +260,10 @@
 #define MOTOR3_MIT_KD                (MOTOR_OUT_MIT_KD / MOTOR3_GEAR_RATIO) /* C/F 1:1 -> 4.000 */
 #endif
 #define MOTOR_MIT_TORQUE             ( 0.0f)  /* MIT 前馈扭矩，Nm */
-/* 电机侧过载保护阈值（Nm）：A/D/a/d (3:1 膝关节) 超过 3 Nm、其余电机超过 5 Nm 立即停止全部电机输出。 */
-#define MOTOR1_TORQUE_LIMIT_NM       ( 3.0f)
-#define MOTOR2_TORQUE_LIMIT_NM       ( 5.0f)
-#define MOTOR3_TORQUE_LIMIT_NM       ( 5.0f)
+/* 电机侧过载保护阈值（Nm）：A/D/a/d (3:1 膝关节) 超过 6 Nm、其余电机 (1:1 大腿与髋侧摆) 超过 18 Nm 立即停止全部电机输出（输出轴统一 18 Nm）。 */
+#define MOTOR1_TORQUE_LIMIT_NM       ( 6.0f)
+#define MOTOR2_TORQUE_LIMIT_NM       (18.0f)
+#define MOTOR3_TORQUE_LIMIT_NM       (18.0f)
 #define MOTOR4_TORQUE_LIMIT_NM       MOTOR1_TORQUE_LIMIT_NM
 #define MOTOR5_TORQUE_LIMIT_NM       MOTOR2_TORQUE_LIMIT_NM
 #define MOTOR6_TORQUE_LIMIT_NM       MOTOR3_TORQUE_LIMIT_NM
@@ -807,6 +823,7 @@ int main(void)
   MX_FDCAN2_Init();
   MX_USB_DEVICE_Init();
   MX_I2C1_Init();
+  MX_USART1_UART_Init();
   /* USER CODE BEGIN 2 */
 
 #if DOGH7_ECHO_DEMO
@@ -821,6 +838,11 @@ int main(void)
   /* 配置电机反馈帧接收过滤器，然后启动 FDCAN 外设。 */
 #if !DOGH7_ECHO_DEMO && !defined(DOGH7_HOST_TEST)
   DogTof_Init(HAL_GetTick());
+#if !DOGH7_MOTOR1_CALIBRATION
+  /* USART1 (PA9 TX / PA10 RX, 115200) 接入维特 IMU；屏蔽 wt_imu 自带串口打印，改由 USB 同步输出。 */
+  (void)WtImu_Init(&huart1, NULL);
+  WtImu_SetReportingEnabled(false);
+#endif
 #endif
   for (uint8_t bus = 0U; bus < MOTOR_CAN_BUS_COUNT; bus++)
   {
@@ -2026,6 +2048,7 @@ static void Motorevo_FormatFeedbackValue(char *text, size_t capacity,
                  magnitude / scale, (int)decimals, magnitude % scale);
 }
 
+#if !DOGH7_IMU_ONLY_LOG
 static void Motorevo_FormatFaults(uint16_t status, char *text, size_t capacity)
 {
   static const struct { uint16_t mask; const char *name; } faults[] =
@@ -2052,6 +2075,7 @@ static void Motorevo_FormatFaults(uint16_t status, char *text, size_t capacity)
   }
   if (used == 0U) (void)snprintf(text, capacity, "NONE");
 }
+#endif
 
 #if DOGH7_MOTOR1_CALIBRATION
 static void Motorevo_ReportHomingStatus(void)
@@ -2125,9 +2149,10 @@ static void Motorevo_ReportFeedback(uint32_t now)
   Motorevo_ReportHomingStatus();
 
 #endif
-  /* 12 路反馈缓冲区放在静态区，避免超出 4 KiB 主栈空间。 */
-  static char message[384U * MOTOR_COUNT];
+  /* 12 路反馈 + IMU 缓冲区放在静态区，避免超出 4 KiB 主栈空间。 */
+  static char message[384U * (MOTOR_COUNT + 1U)];
   size_t used = 0U;
+#if !DOGH7_IMU_ONLY_LOG
   for (uint8_t i = 0U; i < MOTOR_COUNT; i++)
   {
     const MotorState_t *motor = &motor_states[i];
@@ -2160,7 +2185,64 @@ static void Motorevo_ReportFeedback(uint32_t now)
     if (n < 0 || (size_t)n >= sizeof(message) - used) return;
     used += (size_t)n;
   }
-  /* All axes share one timestamp; enqueue the complete report atomically, never wait for USB. */
+#endif
+#if (DOGH7_IMU_ENABLE_LOG || DOGH7_IMU_ONLY_LOG) && !DOGH7_MOTOR1_CALIBRATION && !defined(DOGH7_HOST_TEST)
+  {
+    const WtImuData *imu = WtImu_GetData();
+    int imu_seen_angle = (imu->valid_mask & WT_IMU_VALID_ANGLE) != 0U;
+    int imu_seen_gyro = (imu->valid_mask & WT_IMU_VALID_GYRO) != 0U;
+    uint32_t age_angle = imu_seen_angle ? (uint32_t)(now - imu->received_at[2]) : UINT32_MAX;
+    uint32_t age_gyro = imu_seen_gyro ? (uint32_t)(now - imu->received_at[1]) : UINT32_MAX;
+    int fresh_angle = imu_seen_angle && (age_angle <= WT_IMU_FRESH_MS);
+    int fresh_gyro = imu_seen_gyro && (age_gyro <= WT_IMU_FRESH_MS);
+    int n;
+    if (!imu_seen_angle && !imu_seen_gyro)
+    {
+      WtImuDiagnostics diag = WtImu_GetDiagnostics();
+      n = snprintf(message + used, sizeof(message) - used,
+                   "[%lu ms] IMU NO_DATA | rx=%lu | err=%lu | csum=%lu\r\n",
+                   (unsigned long)now, (unsigned long)diag.rx_bytes,
+                   (unsigned long)diag.uart_errors, (unsigned long)diag.checksum_errors);
+    }
+    else if (!fresh_angle && !fresh_gyro)
+    {
+      WtImuDiagnostics diag = WtImu_GetDiagnostics();
+      uint32_t stale_age = age_angle < age_gyro ? age_angle : age_gyro;
+      n = snprintf(message + used, sizeof(message) - used,
+                   "[%lu ms] IMU STALE | age=%lu ms | rx=%lu | err=%lu | csum=%lu\r\n",
+                   (unsigned long)now, (unsigned long)stale_age,
+                   (unsigned long)diag.rx_bytes, (unsigned long)diag.uart_errors,
+                   (unsigned long)diag.checksum_errors);
+    }
+    else
+    {
+      char roll[24] = "---", pitch[24] = "---", yaw[24] = "---";
+      char gx[24] = "---", gy[24] = "---", gz[24] = "---";
+      uint32_t imu_age = 0U;
+      if (fresh_angle)
+      {
+        Motorevo_FormatFeedbackValue(roll, sizeof(roll), imu->angle_deg[0], 2U);
+        Motorevo_FormatFeedbackValue(pitch, sizeof(pitch), imu->angle_deg[1], 2U);
+        Motorevo_FormatFeedbackValue(yaw, sizeof(yaw), imu->angle_deg[2], 2U);
+        if (age_angle > imu_age) imu_age = age_angle;
+      }
+      if (fresh_gyro)
+      {
+        Motorevo_FormatFeedbackValue(gx, sizeof(gx), imu->gyro_rad_s[0], 3U);
+        Motorevo_FormatFeedbackValue(gy, sizeof(gy), imu->gyro_rad_s[1], 3U);
+        Motorevo_FormatFeedbackValue(gz, sizeof(gz), imu->gyro_rad_s[2], 3U);
+        if (age_gyro > imu_age) imu_age = age_gyro;
+      }
+      n = snprintf(message + used, sizeof(message) - used,
+                   "[%lu ms] IMU roll=%s deg | pitch=%s deg | yaw=%s deg"
+                   " | gyro_x=%s rad/s | gyro_y=%s rad/s | gyro_z=%s rad/s | age=%lu ms\r\n",
+                   (unsigned long)now, roll, pitch, yaw, gx, gy, gz, (unsigned long)imu_age);
+    }
+    if (n < 0 || (size_t)n >= sizeof(message) - used) return;
+    used += (size_t)n;
+  }
+#endif
+  /* All axes + IMU share one timestamp; enqueue the complete report atomically, never wait for USB. */
   (void)UsbMotor_Send(message, (uint32_t)used);
 }
 
@@ -2742,6 +2824,9 @@ static void Motorevo_ApplyUsbCommand(const MotorCommand *command, uint32_t now)
 
 static void Motorevo_ServiceUsb(uint32_t now)
 {
+#if !DOGH7_MOTOR1_CALIBRATION && !defined(DOGH7_HOST_TEST)
+  WtImu_Process();
+#endif
   UsbMotor_Service();
   int connected = UsbMotor_Connected();
 #if !defined(DOGH7_HOST_TEST)
@@ -2921,7 +3006,7 @@ static void DogTof_Init(uint32_t now)
   dog_tof_next_report_tick = now;
 }
 
-#if DOGH7_VL53L0X_ONLY_LOG
+#if DOGH7_VL53L0X_ENABLE_LOG || DOGH7_VL53L0X_ONLY_LOG
 static void DogTof_ReportUsb(uint32_t now)
 {
   char line[128];
@@ -2953,14 +3038,15 @@ static void DogTof_ReportUsb(uint32_t now)
   {
     unsigned mm = (unsigned)dog_tof.distance_mm;
     n = snprintf(line, sizeof(line),
-                 "[%lu ms] VL53L0X dist=%u mm (%u.%u cm) | status=OK\r\n",
-                 (unsigned long)now, mm, mm / 10U, mm % 10U);
+                 "[%lu ms] VL53L0X dist=%u.%03u m | status=OK\r\n",
+                 (unsigned long)now, mm / 1000U, mm % 1000U);
   }
   else
   {
+    unsigned raw_mm = (unsigned)dog_tof.raw_distance_mm;
     n = snprintf(line, sizeof(line),
-                 "[%lu ms] VL53L0X dist=--- | raw=%u mm | status=%s(%u)\r\n",
-                 (unsigned long)now, (unsigned)dog_tof.raw_distance_mm,
+                 "[%lu ms] VL53L0X dist=--- | raw=%u.%03u m | status=%s(%u)\r\n",
+                 (unsigned long)now, raw_mm / 1000U, raw_mm % 1000U,
                  Vl53l0x_RangeStatusName(dog_tof.range_status),
                  (unsigned)dog_tof.range_status);
   }
@@ -2999,7 +3085,7 @@ static void DogTof_Service(uint32_t now, int usb_connected)
     dog_tof_next_poll_tick = now + VL53L0X_POLL_PERIOD_MS;
   }
 
-#if DOGH7_VL53L0X_ONLY_LOG
+#if DOGH7_VL53L0X_ENABLE_LOG || DOGH7_VL53L0X_ONLY_LOG
   if (usb_connected != 0 && (int32_t)(now - dog_tof_next_report_tick) >= 0)
   {
     DogTof_ReportUsb(now);
@@ -3009,6 +3095,18 @@ static void DogTof_Service(uint32_t now, int usb_connected)
   (void)usb_connected;
 #endif
 }
+
+#if !DOGH7_MOTOR1_CALIBRATION
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
+{
+  (void)WtImu_RxCpltCallback(huart);
+}
+
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
+{
+  (void)WtImu_ErrorCallback(huart);
+}
+#endif
 #endif
 #endif
 

@@ -400,8 +400,8 @@ static void test_framing_and_movement(void)
 
 static void test_ranges_and_feedback_guards(void)
 {
-  const float lower[12] = {-30,-90,-35,-30,-90,-35, -30,-90,-35,-30,-90,-35};
-  const float upper[12] = {60,0,35,60,0,35, 60,0,35,60,0,35};
+  const float lower[12] = {-30,-90,-90,-30,-90,-90, -30,-90,-90,-30,-90,-90};
+  const float upper[12] = {60,0,90,60,0,90, 60,0,90,60,0,90};
   float angles[MOTOR_COUNT] = {0};
   float speeds[MOTOR_COUNT];
   for (unsigned i = 0; i < MOTOR_COUNT; i++) speeds[i] = .3f;
@@ -443,11 +443,11 @@ static void test_ranges_and_feedback_guards(void)
 
 static void test_velocity_and_sessions(void)
 {
-  fresh_zero(); command("VA1B1C1D1E1F1a1b1c1d1e1f1Z"); advance_control(3000);
-  const float upper[12] = {60,0,35,60,0,35, 60,0,35,60,0,35};
+  fresh_zero(); command("VA1B1C1D1E1F1a1b1c1d1e1f1Z"); advance_control(3500);
+  const float upper[12] = {60,0,90,60,0,90, 60,0,90,60,0,90};
   assert_targets(upper);
-  command("VA-1B-1C-1D-1E-1F-1a-1b-1c-1d-1e-1f-1Z"); advance_control(3000);
-  const float lower[12] = {-30,-90,-35,-30,-90,-35, -30,-90,-35,-30,-90,-35};
+  command("VA-1B-1C-1D-1E-1F-1a-1b-1c-1d-1e-1f-1Z"); advance_control(3500);
+  const float lower[12] = {-30,-90,-90,-30,-90,-90, -30,-90,-90,-30,-90,-90};
   assert_targets(lower);
   fresh_zero(); command(TWELVE_PD); command("AL20BL20");
   assert(USBD_Interface_fops_FS.DeInit() == USBD_OK);
@@ -502,10 +502,10 @@ static void test_outside_limits_reject_all_axes(void)
 
 static void test_torque_limits_and_latch(void)
 {
-  /* A/D/a/d limit = 3 Nm, all others = 5 Nm; latch blocks motion until SZ. */
+  /* A/D/a/d limit = 6 Nm, all others = 18 Nm; latch blocks motion until SZ. */
   for (unsigned i = 0; i < MOTOR_COUNT; i++)
   {
-    float limit = (i % 3U == 0U) ? 3.0f : 5.0f;
+    float limit = (i % 3U == 0U) ? 6.0f : 18.0f;
     assert(motor_states[i].torque_limit_nm == limit);
     fresh_zero();
     motor_states[i].feedback_torque_nm = limit - 0.1f;

@@ -145,10 +145,10 @@ static void test_twelve_motor_dual_can(void)
     assert(motor_states[i].fault_recovery_count == 1);
   }
 
-  /* Over-torque trip: A/D/a/d > 3 Nm, all other motors > 5 Nm stop all 12 motors immediately. */
+  /* Over-torque trip: A/D/a/d > 6 Nm, all other motors > 18 Nm stop all 12 motors immediately. */
   for (unsigned i = 0; i < MOTOR_COUNT; i++)
   {
-    float expected_limit = (i % 3U == 0U) ? 3.0f : 5.0f;
+    float expected_limit = (i % 3U == 0U) ? 6.0f : 18.0f;
     assert(motor_states[i].torque_limit_nm == expected_limit);
     motor_usb_control_started = 1U;
     motor_usb_motion_active = 1U;
@@ -209,8 +209,8 @@ static void feedback(unsigned index, float degrees, float velocity)
 /* Exercise each physical axis across its entire interval, in all three modes and both directions. */
 static void test_axis_limit_control(void)
 {
-  const float lower[12] = {-30,-90,-35,-30,-90,-35, -30,-90,-35,-30,-90,-35};
-  const float upper[12] = {60,0,35,60,0,35, 60,0,35,60,0,35};
+  const float lower[12] = {-30,-90,-90,-30,-90,-90, -30,-90,-90,-30,-90,-90};
+  const float upper[12] = {60,0,90,60,0,90, 60,0,90,60,0,90};
   for (unsigned i = 0; i < MOTOR_COUNT; i++)
   {
     assert(motor_states[i].position_min_deg == lower[i]);
@@ -229,7 +229,7 @@ static void test_axis_limit_control(void)
         motor.velocity_command_rad_s = reverse ? -0.3f : 0.3f;
         motor.feedback_seen = 1;
         uint8_t frame[8];
-        for (unsigned n = 0; n < 1600; n++)
+        for (unsigned n = 0; n < 2200; n++)
         {
           tick += 5;
           motor.last_feedback_tick = tick;

@@ -54,8 +54,8 @@ LEG_AXES: Tuple[Tuple[str, str, str], ...] = (
     ("d", "e", "f"),
 )
 KNEE_AXES: Tuple[str, ...] = ("A", "D", "a", "d")
-DEFAULT_KNEE_MAX_TORQUE_NM: float = 3.0
-DEFAULT_OTHER_MAX_TORQUE_NM: float = 5.0
+DEFAULT_KNEE_MAX_TORQUE_NM: float = 6.0
+DEFAULT_OTHER_MAX_TORQUE_NM: float = 18.0
 
 
 def build_axis_torque_limits(
@@ -493,6 +493,9 @@ def interpolate_twelve_axes(
 def resolve_device(device: Optional[str]) -> str:
     if device is not None:
         return device
+    stm32_by_id = sorted(glob.glob("/dev/serial/by-id/usb-STMicroelectronics_*"))
+    if len(stm32_by_id) == 1:
+        return os.path.realpath(stm32_by_id[0])
     devices = sorted(glob.glob("/dev/ttyACM*"))
     if len(devices) != 1:
         raise ValueError(f"未找到唯一 /dev/ttyACM* 设备（当前：{devices or '无'}），请使用 --device 指定")
@@ -520,9 +523,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--crouch-z-mm", type=float, default=-195.0, help="--squat-cycles 下蹲最低足端 Z 高度 mm（默认 -195 mm）")
     parser.add_argument("--squat-period", type=float, default=4.0, help="--squat-cycles 单次蹲起周期秒数（默认 4.0 s）")
     parser.add_argument("--margin-deg", type=float, default=2.0, help="软件限位内缩安全余量（默认 2.0°）")
-    parser.add_argument("--knee-max-torque-nm", type=float, default=DEFAULT_KNEE_MAX_TORQUE_NM, help="膝关节 A/D/a/d 过载保护阈值 Nm（0 表示关闭上位机检查，默认 3.0 Nm）")
-    parser.add_argument("--other-max-torque-nm", type=float, default=DEFAULT_OTHER_MAX_TORQUE_NM, help="其余电机 B/C/E/F/b/c/e/f 过载保护阈值 Nm（0 表示关闭上位机检查，默认 5.0 Nm）")
-    parser.add_argument("--max-torque-nm", type=float, default=None, help="可选：统一覆盖全部 12 电机上位机过载阈值 Nm（默认按 A/D/a/d=3.0、其余=5.0）")
+    parser.add_argument("--knee-max-torque-nm", type=float, default=DEFAULT_KNEE_MAX_TORQUE_NM, help="膝关节 A/D/a/d 过载保护阈值 Nm（0 表示关闭上位机检查，默认 6.0 Nm）")
+    parser.add_argument("--other-max-torque-nm", type=float, default=DEFAULT_OTHER_MAX_TORQUE_NM, help="其余电机 B/C/E/F/b/c/e/f 过载保护阈值 Nm（0 表示关闭上位机检查，默认 18.0 Nm）")
+    parser.add_argument("--max-torque-nm", type=float, default=None, help="可选：统一覆盖全部 12 电机上位机过载阈值 Nm（默认按 A/D/a/d=6.0、其余=18.0）")
     parser.add_argument("--telemetry-interval", type=float, default=0.5, help="终端打印四腿状态间隔秒数（默认 0.5 s）")
     parser.add_argument("--log-csv", metavar="CSV_PATH", help="可选：保存 12 电机诊断 CSV 日志")
     return parser

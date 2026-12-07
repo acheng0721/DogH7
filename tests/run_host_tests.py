@@ -55,6 +55,15 @@ with tempfile.TemporaryDirectory(prefix="dogh7-host-tests-") as directory:
         "-o", str(vl53l0x_binary),
     ], check=True)
     subprocess.run([str(vl53l0x_binary)], check=True)
+
+    wt_imu_binary = directory / "test_wt_imu_protocol"
+    subprocess.run([
+        "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+        "-fno-omit-frame-pointer", "-I", str(ROOT / "Core/Inc"),
+        str(ROOT / "tests/test_wt_imu_protocol.c"), str(ROOT / "Core/Src/wt_imu_protocol.c"),
+        "-lm", "-o", str(wt_imu_binary),
+    ], check=True)
+    subprocess.run([str(wt_imu_binary)], check=True)
     generated = ('#include "motor_velocity_reference.h"\n' + section("PD") + section("PV")
                  + "\n".join(map(function, names)))
     (directory / "motor_control_under_test.inc").write_text(generated)

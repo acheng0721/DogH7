@@ -523,7 +523,7 @@ def print_plan_summary(plan: GaitPlan, motor_group: str) -> None:
     print(
         f"关节角度范围: {a_lbl}=[{plan.knee_range_deg[0]:+.2f}°, {plan.knee_range_deg[1]:+.2f}°] (限位 -30~60°) | "
         f"{b_lbl}=[{plan.hip_pitch_range_deg[0]:+.2f}°, {plan.hip_pitch_range_deg[1]:+.2f}°] (限位 -90~0°) | "
-        f"{c_lbl}=[{plan.hip_roll_range_deg[0]:+.2f}°, {plan.hip_roll_range_deg[1]:+.2f}°] (限位 -35~35°)"
+        f"{c_lbl}=[{plan.hip_roll_range_deg[0]:+.2f}°, {plan.hip_roll_range_deg[1]:+.2f}°] (限位 -90~90°)"
     )
     print(
         f"关节指令速度峰值: v{a_lbl}={plan.max_vel_rad_s[0]:.3f} rad/s (限 1.0) | "
@@ -566,7 +566,7 @@ def save_plan_plot(plan: GaitPlan, out_path: str, motor_group: str) -> None:
 
     axes[1].plot(t, knee, label=f"{a_lbl} (Knee, 0..90)")
     axes[1].plot(t, hip_p, label=f"{b_lbl} (Hip pitch, 0..90)")
-    axes[1].plot(t, hip_r, label=f"{c_lbl} (Hip roll, -35..35)")
+    axes[1].plot(t, hip_r, label=f"{c_lbl} (Hip roll, -90..90)")
     axes[1].axhline(0, color="gray", linestyle="--", linewidth=0.8)
     axes[1].axhline(90, color="gray", linestyle="--", linewidth=0.8)
     axes[1].set_title("Joint Angles (DogH7 Output Shaft)")

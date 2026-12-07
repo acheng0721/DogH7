@@ -17,7 +17,7 @@ DogH7 hardware coordinate mapping (aligned 1:1 to robot.urdf in degrees):
       +60 deg -> calf folded tight against thigh mechanical stop (drive mechanical zero = +60 deg).
       0 deg   -> URDF zero pose (thigh-calf interior angle 101.5 deg).
       < 0 deg -> calf extends further straight: q3_urdf = angle.
-  - C/F/c/f (hip roll, -35..+35 deg):
+  - C/F/c/f (hip roll, -90..+90 deg):
       0 deg   -> leg plane vertical (no abduction/adduction).
       > 0 deg -> leg swings outward (abduction): q1_urdf = roll_sign * angle.
 
@@ -35,7 +35,7 @@ from typing import List, Tuple
 MOTOR_POSITION_LIMITS_DEG: Tuple[Tuple[float, float], ...] = (
     (-30.0, 60.0),  # Knee:      A/D/a/d (3:1, URDF q3, drive zero = +60 deg)
     (-90.0, 0.0),   # Hip pitch: B/E/b/e (1:1, URDF q2)
-    (-35.0, 35.0),  # Hip roll:  C/F/c/f (1:1, URDF q1)
+    (-90.0, 90.0),  # Hip roll:  C/F/c/f (1:1, URDF q1)
 )
 MOTOR_SPEED_LIMITS_RAD_S: Tuple[float, float, float] = (
     1.0,  # Knee (A / D)

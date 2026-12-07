@@ -61,7 +61,7 @@ class DogStandKinematicsTest(unittest.TestCase):
         angles = parse_direct_leg_triplet("15.0, -40.5, -3.0")
         self.assertEqual(angles, (15.0, -40.5, -3.0) * 4)
 
-        for bad in ("15,-40", "15,-40,0,1", "60,-40,0", "-29,-40,0", "15,5,0", "15,-40,34", "nan,-40,0"):
+        for bad in ("15,-40", "15,-40,0,1", "60,-40,0", "-29,-40,0", "15,5,0", "15,-40,89", "nan,-40,0"):
             with self.assertRaises(ValueError):
                 parse_direct_leg_triplet(bad)
 
@@ -397,15 +397,15 @@ class UsbDogStandToolTest(unittest.TestCase):
         faults[9] = "STALL"  # d (RR knee, id=10)
         self._run_pty_safety_abort(faults=tuple(faults), torques=(0.2,) * 12, expected_msg="STALL")
 
-    def test_pty_aborts_on_default_knee_over_torque_3nm(self):
+    def test_pty_aborts_on_default_knee_over_torque_6nm(self):
         torques = [0.2] * 12
-        torques[9] = 3.1  # d (RR knee, limit 3.0 Nm)
-        self._run_pty_safety_abort(faults=("NONE",) * 12, torques=tuple(torques), expected_msg="±3.0 Nm")
+        torques[9] = 6.1  # d (RR knee, limit 6.0 Nm)
+        self._run_pty_safety_abort(faults=("NONE",) * 12, torques=tuple(torques), expected_msg="±6.0 Nm")
 
-    def test_pty_aborts_on_default_other_over_torque_5nm(self):
+    def test_pty_aborts_on_default_other_over_torque_18nm(self):
         torques = [0.2] * 12
-        torques[7] = -5.1  # b (RL hip_pitch, limit 5.0 Nm)
-        self._run_pty_safety_abort(faults=("NONE",) * 12, torques=tuple(torques), expected_msg="±5.0 Nm")
+        torques[7] = -18.1  # b (RL hip_pitch, limit 18.0 Nm)
+        self._run_pty_safety_abort(faults=("NONE",) * 12, torques=tuple(torques), expected_msg="±18.0 Nm")
 
     def test_pty_legs_right_holds_left_legs_stationary(self):
         master, slave = pty.openpty()

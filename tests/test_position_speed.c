@@ -70,8 +70,8 @@ static void step(MotorState_t *motor, unsigned milliseconds)
 
 static void test_direct_pd_move(unsigned index, int reverse)
 {
-  float lower = index % 3 == 0 ? -30 : (index % 3 == 1 ? -90 : -35);
-  float upper = index % 3 == 0 ? 60 : (index % 3 == 1 ? 0 : 35);
+  float lower = index % 3 == 0 ? -30 : -90;
+  float upper = index % 3 == 0 ? 60 : (index % 3 == 1 ? 0 : 90);
   MotorState_t motor = axis(index, reverse ? upper : lower, reverse ? lower : upper, 0.0f, 0U);
   step(&motor, 5);
   near(motor.command_position_rad, motor.target_position_rad);
@@ -83,8 +83,8 @@ static void test_direct_pd_move(unsigned index, int reverse)
 
 static void test_speed_ramp_move(unsigned index, int reverse, float speed, unsigned duration)
 {
-  float lower = index % 3 == 0 ? -30 : (index % 3 == 1 ? -90 : -35);
-  float upper = index % 3 == 0 ? 60 : (index % 3 == 1 ? 0 : 35);
+  float lower = index % 3 == 0 ? -30 : -90;
+  float upper = index % 3 == 0 ? 60 : (index % 3 == 1 ? 0 : 90);
   MotorState_t motor = axis(index, reverse ? upper : lower, reverse ? lower : upper, speed, 1U);
   float sign = reverse ? -1 : 1;
   float origin = motor.command_position_rad;
@@ -133,8 +133,8 @@ int main(void)
 {
   for (unsigned index = 0; index < MOTOR_COUNT; index++)
   {
-    unsigned slow_duration = index % 3 == 2 ? 4075 : 5240;
-    unsigned fast_duration = index % 3 == 2 ? 1225 : 1575;
+    unsigned slow_duration = index % 3 == 2 ? 10475 : 5240;
+    unsigned fast_duration = index % 3 == 2 ? 3145 : 1575;
     test_direct_pd_move(index, 0);
     test_direct_pd_move(index, 1);
     test_speed_ramp_move(index, 0, .3f, slow_duration);
