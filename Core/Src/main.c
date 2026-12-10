@@ -71,8 +71,8 @@
 #define MOTOR1_CALIBRATION_DEBUG_ONLY (1U)
 /* DOGH7_VL53L0X_ENABLE_LOG: 1 = 通过 USB 打印 VL53L0X 测距信息（单位 m）；0 = 屏蔽激光打印。
  * DOGH7_VL53L0X_ONLY_LOG:   1 = 仅打印激光信息并屏蔽电机反馈；0 = 同时保留电机反馈打印。
- * DOGH7_IMU_ENABLE_LOG:     1 = 在电机回传中附加 IMU 姿态/角速度打印；0 = 屏蔽 IMU 打印（后台仍持续解析）。
- * DOGH7_IMU_ONLY_LOG:       1 = 仅打印 IMU 姿态/角速度并屏蔽 12 轴电机打印；0 = 恢复 12 轴电机打印。 */
+ * DOGH7_IMU_ENABLE_LOG:     1 = 在电机回传中附加 IMU 姿态/角速度/加速度打印；0 = 屏蔽 IMU 打印（后台仍持续解析）。
+ * DOGH7_IMU_ONLY_LOG:       1 = 仅打印 IMU 姿态/角速度/加速度并屏蔽 12 轴电机打印；0 = 恢复 12 轴电机打印。 */
 #ifndef DOGH7_VL53L0X_ENABLE_LOG
 #define DOGH7_VL53L0X_ENABLE_LOG    (0U)
 #endif
@@ -80,7 +80,7 @@
 #define DOGH7_VL53L0X_ONLY_LOG      (0U)
 #endif
 #ifndef DOGH7_IMU_ENABLE_LOG
-#define DOGH7_IMU_ENABLE_LOG        (0U)
+#define DOGH7_IMU_ENABLE_LOG        (1U)
 #endif
 #ifndef DOGH7_IMU_ONLY_LOG
 #define DOGH7_IMU_ONLY_LOG          (0U)
@@ -249,19 +249,21 @@
 #define MOTOR1_MIT_KP                MOTOR_MIT_KP
 #define MOTOR1_MIT_KD                MOTOR_MIT_KD
 #else
-/* 六电机按外接减速比 N 等比折算到电机侧：Kp_motor = Kp_base / N，Kd_motor = Kd_base / N。 */
+/* 实机基础纯 PD 刚度参数（无速度前馈 V_ref = 0）：
+ *   膝关节 A/D/a/d (3:1) 电机侧 Kp=12.0 / Kd=0.44（输出轴等效 108 / 3.96）；
+ *   大腿 B/E/b/e 与髋侧摆 C/F/c/f (1:1) 电机侧 Kp=90.0 / Kd=4.00。 */
 #define MOTOR_OUT_MIT_KP             (90.0f)  /* 1:1 基准 MIT 刚度，Nm/rad */
 #define MOTOR_OUT_MIT_KD             ( 4.0f)  /* 1:1 基准 MIT 阻尼，Nm/(rad/s) */
-#define MOTOR1_MIT_KP                (MOTOR_OUT_MIT_KP / MOTOR1_GEAR_RATIO) /* A/D 3:1 -> 30.00 */
-#define MOTOR1_MIT_KD                (MOTOR_OUT_MIT_KD / MOTOR1_GEAR_RATIO) /* A/D 3:1 -> 1.333 */
+#define MOTOR1_MIT_KP                (12.0f)  /* A/D/a/d 3:1 -> 电机侧 12.00 */
+#define MOTOR1_MIT_KD                ( 0.44f) /* A/D/a/d 3:1 -> 电机侧 0.44 */
 #define MOTOR2_MIT_KP                (MOTOR_OUT_MIT_KP / MOTOR2_GEAR_RATIO) /* B/E 1:1 -> 90.00 */
 #define MOTOR2_MIT_KD                (MOTOR_OUT_MIT_KD / MOTOR2_GEAR_RATIO) /* B/E 1:1 -> 4.000 */
 #define MOTOR3_MIT_KP                (MOTOR_OUT_MIT_KP / MOTOR3_GEAR_RATIO) /* C/F 1:1 -> 90.00 */
 #define MOTOR3_MIT_KD                (MOTOR_OUT_MIT_KD / MOTOR3_GEAR_RATIO) /* C/F 1:1 -> 4.000 */
 #endif
 #define MOTOR_MIT_TORQUE             ( 0.0f)  /* MIT 前馈扭矩，Nm */
-/* 电机侧过载保护阈值（Nm）：A/D/a/d (3:1 膝关节) 超过 6 Nm、其余电机 (1:1 大腿与髋侧摆) 超过 18 Nm 立即停止全部电机输出（输出轴统一 18 Nm）。 */
-#define MOTOR1_TORQUE_LIMIT_NM       ( 6.0f)
+/* 电机侧过载保护阈值（Nm）：A/D/a/d (3:1 膝关节) 超过 8 Nm（输出轴 24 Nm）、其余电机 (1:1 大腿与髋侧摆) 超过 18 Nm 触发三级渐进缓降保护。 */
+#define MOTOR1_TORQUE_LIMIT_NM       ( 8.0f)
 #define MOTOR2_TORQUE_LIMIT_NM       (18.0f)
 #define MOTOR3_TORQUE_LIMIT_NM       (18.0f)
 #define MOTOR4_TORQUE_LIMIT_NM       MOTOR1_TORQUE_LIMIT_NM
@@ -273,6 +275,24 @@
 #define MOTOR10_TORQUE_LIMIT_NM      MOTOR4_TORQUE_LIMIT_NM
 #define MOTOR11_TORQUE_LIMIT_NM      MOTOR5_TORQUE_LIMIT_NM
 #define MOTOR12_TORQUE_LIMIT_NM      MOTOR6_TORQUE_LIMIT_NM
+/* 超扭矩三级渐进保护参数：
+ *   1) 去抖：任一电机连续超软阈值 >= 25 ms（5 个 5 ms 周期）才触发，过滤单帧毛刺；
+ *   2) 柔顺退刚度 + 纯阻尼缓降：锁存触发瞬间实际位置，前 250 ms 将 Kp 线性退到 0 并切入纯被动阻尼 Kd_damp；
+ *   3) 落稳卸力锁存：缓降满 500 ms 且 12 轴速度均 < 0.08 rad/s 持续 300 ms（或最长 2000 ms）后切零输出锁存；
+ *   4) 硬阈值兜底：瞬时超过 1.5x 软阈值时跳过 25 ms 去抖与 250 ms 退刚度，直接切纯阻尼缓降。 */
+#define MOTOR_TORQUE_DEBOUNCE_MS      (  25U)
+#define MOTOR_TORQUE_HARD_MULT        ( 1.5f)
+#define MOTOR_TORQUE_KP_FADE_MS       ( 250U)
+#define MOTOR_TORQUE_DAMP_MIN_MS      ( 500U)
+#define MOTOR_TORQUE_DAMP_MAX_MS      (2000U)
+#define MOTOR_TORQUE_STILL_HOLD_MS    ( 300U)
+#define MOTOR_TORQUE_STILL_VEL_RAD_S  (0.08f)
+#define MOTOR1_DAMP_KD                (0.70f) /* A/D/a/d 3:1 电机侧阻尼（关节等效 6.3 Nm/(rad/s)） */
+#define MOTOR2_DAMP_KD                (4.50f) /* B/E/b/e 1:1 电机侧阻尼 */
+#define MOTOR3_DAMP_KD                (4.00f) /* C/F/c/f 1:1 电机侧阻尼 */
+#define MOTOR_TORQUE_PROTECT_NONE     (0U)
+#define MOTOR_TORQUE_PROTECT_FADE_DAMP (1U)
+#define MOTOR_TORQUE_PROTECT_LATCHED  (2U)
 #define MOTOR_CONTROL_MODE_INDEX     (11U)
 #define MOTOR_CONTROL_MODE_MIT       ( 2U)
 
@@ -411,7 +431,10 @@ typedef struct
   float position_speed_rad_s;            /* 位置模式输出轴速度上限 */
   float mit_kp;                          /* 电机侧 MIT 位置刚度，Nm/rad */
   float mit_kd;                          /* 电机侧 MIT 速度阻尼，Nm/(rad/s) */
+  float damp_kd;                         /* 超扭矩纯阻尼缓降时的电机侧阻尼，Nm/(rad/s) */
   float torque_limit_nm;                 /* 电机侧过载保护阈值，Nm（0 表示不启用） */
+  uint32_t torque_over_ms;               /* 连续超扭矩去抖累计时长，ms */
+  float torque_hold_position_rad;        /* 触发超扭矩保护瞬间锁定的实际输出轴位置，rad */
   uint32_t next_enable_retry_tick;       /* CAN 超时故障允许再次清错的时刻 */
   uint32_t recovery_enable_tick;         /* 清错后允许重新使能的时刻 */
   uint8_t recovery_enable_pending;       /* 已清错，正在等待重新使能 */
@@ -439,6 +462,7 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .position_speed_rad_s = MOTOR1_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
     .mit_kp = MOTOR1_MIT_KP,
     .mit_kd = MOTOR1_MIT_KD,
+    .damp_kd = MOTOR1_DAMP_KD,
     .torque_limit_nm = MOTOR1_TORQUE_LIMIT_NM,
     .drive_zero_angle_deg = MOTOR1_DRIVE_ZERO_DEG,
     .target_position_deg = MOTOR1_DRIVE_ZERO_DEG,
@@ -459,6 +483,7 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .position_speed_rad_s = MOTOR2_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
     .mit_kp = MOTOR2_MIT_KP,
     .mit_kd = MOTOR2_MIT_KD,
+    .damp_kd = MOTOR2_DAMP_KD,
     .torque_limit_nm = MOTOR2_TORQUE_LIMIT_NM,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
@@ -477,6 +502,7 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .position_speed_rad_s = MOTOR3_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
     .mit_kp = MOTOR3_MIT_KP,
     .mit_kd = MOTOR3_MIT_KD,
+    .damp_kd = MOTOR3_DAMP_KD,
     .torque_limit_nm = MOTOR3_TORQUE_LIMIT_NM,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
@@ -495,6 +521,7 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .position_speed_rad_s = MOTOR4_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
     .mit_kp = MOTOR1_MIT_KP,
     .mit_kd = MOTOR1_MIT_KD,
+    .damp_kd = MOTOR1_DAMP_KD,
     .torque_limit_nm = MOTOR1_TORQUE_LIMIT_NM,
     .drive_zero_angle_deg = MOTOR1_DRIVE_ZERO_DEG,
     .target_position_deg = MOTOR1_DRIVE_ZERO_DEG,
@@ -514,6 +541,7 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .position_speed_rad_s = MOTOR5_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
     .mit_kp = MOTOR2_MIT_KP,
     .mit_kd = MOTOR2_MIT_KD,
+    .damp_kd = MOTOR2_DAMP_KD,
     .torque_limit_nm = MOTOR2_TORQUE_LIMIT_NM,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
@@ -532,6 +560,7 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .position_speed_rad_s = MOTOR6_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
     .mit_kp = MOTOR3_MIT_KP,
     .mit_kd = MOTOR3_MIT_KD,
+    .damp_kd = MOTOR3_DAMP_KD,
     .torque_limit_nm = MOTOR3_TORQUE_LIMIT_NM,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
@@ -550,6 +579,7 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .position_speed_rad_s = MOTOR7_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
     .mit_kp = MOTOR1_MIT_KP,
     .mit_kd = MOTOR1_MIT_KD,
+    .damp_kd = MOTOR1_DAMP_KD,
     .torque_limit_nm = MOTOR1_TORQUE_LIMIT_NM,
     .drive_zero_angle_deg = MOTOR1_DRIVE_ZERO_DEG,
     .target_position_deg = MOTOR1_DRIVE_ZERO_DEG,
@@ -569,6 +599,7 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .position_speed_rad_s = MOTOR8_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
     .mit_kp = MOTOR2_MIT_KP,
     .mit_kd = MOTOR2_MIT_KD,
+    .damp_kd = MOTOR2_DAMP_KD,
     .torque_limit_nm = MOTOR2_TORQUE_LIMIT_NM,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
@@ -587,6 +618,7 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .position_speed_rad_s = MOTOR9_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
     .mit_kp = MOTOR3_MIT_KP,
     .mit_kd = MOTOR3_MIT_KD,
+    .damp_kd = MOTOR3_DAMP_KD,
     .torque_limit_nm = MOTOR3_TORQUE_LIMIT_NM,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
@@ -605,6 +637,7 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .position_speed_rad_s = MOTOR10_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
     .mit_kp = MOTOR1_MIT_KP,
     .mit_kd = MOTOR1_MIT_KD,
+    .damp_kd = MOTOR1_DAMP_KD,
     .torque_limit_nm = MOTOR1_TORQUE_LIMIT_NM,
     .drive_zero_angle_deg = MOTOR1_DRIVE_ZERO_DEG,
     .target_position_deg = MOTOR1_DRIVE_ZERO_DEG,
@@ -624,6 +657,7 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .position_speed_rad_s = MOTOR11_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
     .mit_kp = MOTOR2_MIT_KP,
     .mit_kd = MOTOR2_MIT_KD,
+    .damp_kd = MOTOR2_DAMP_KD,
     .torque_limit_nm = MOTOR2_TORQUE_LIMIT_NM,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
@@ -642,6 +676,7 @@ static MotorState_t motor_states[MOTOR_COUNT] =
     .position_speed_rad_s = MOTOR12_POSITION_SPEED_DEG_S * MOTOR_DEG_TO_RAD,
     .mit_kp = MOTOR3_MIT_KP,
     .mit_kd = MOTOR3_MIT_KD,
+    .damp_kd = MOTOR3_DAMP_KD,
     .torque_limit_nm = MOTOR3_TORQUE_LIMIT_NM,
     .target_position_deg = MOTOR_INITIAL_POSITION_DEG,
     .target_position_rad = MOTOR_INITIAL_POSITION_DEG * MOTOR_DEG_TO_RAD,
@@ -675,6 +710,10 @@ static uint8_t motor_usb_motion_active;
 static uint8_t motor_usb_torque_latched;
 static uint8_t motor_usb_torque_report_pending;
 static char motor_usb_torque_trip_axis;
+static uint8_t motor_usb_torque_protect_state;
+static uint32_t motor_usb_torque_trip_tick;
+static uint32_t motor_usb_torque_still_ms;
+static uint8_t motor_usb_torque_hard_trip;
 #endif
 static struct
 {
@@ -1726,34 +1765,96 @@ static void Motorevo_RunControlCycle(uint32_t now)
   float position_dt = (float)elapsed_ms * 0.001f;
 
 #if !DOGH7_ECHO_DEMO && !DOGH7_MOTOR1_CALIBRATION
-  if (motor_usb_control_started != 0U)
+  if (motor_usb_torque_protect_state == MOTOR_TORQUE_PROTECT_NONE)
   {
-    for (uint8_t motor_index = 0U; motor_index < MOTOR_COUNT; motor_index++)
+    if (motor_usb_control_started != 0U)
     {
-      const MotorState_t *motor = &motor_states[motor_index];
-      if (motor->feedback_seen != 0U &&
-          (uint32_t)(now - motor->last_feedback_tick) <= MOTOR_FEEDBACK_FRESH_MS &&
-          Motorevo_TorqueOutsideLimit(motor))
+      for (uint8_t motor_index = 0U; motor_index < MOTOR_COUNT; motor_index++)
       {
-        /* 任一电机扭矩超限立即停止全部 12 电机输出（双总线同步发送零刚度中性帧）并锁存，
-         * 防止上位机后续帧在卸力瞬间重新使能。需收到 SZ 后才解除锁存。 */
-        motor_usb_control_started = 0U;
-        motor_usb_motion_active = 0U;
-        motor_usb_torque_latched = 1U;
-        motor_usb_torque_report_pending = 1U;
-        motor_usb_torque_trip_axis = motor->axis_label;
-        for (uint8_t stop_index = 0U; stop_index < MOTOR_COUNT; stop_index++)
+        MotorState_t *motor = &motor_states[motor_index];
+        int fresh = (motor->feedback_seen != 0U &&
+                     (uint32_t)(now - motor->last_feedback_tick) <= MOTOR_FEEDBACK_FRESH_MS);
+        if (fresh && Motorevo_TorqueOutsideLimit(motor))
         {
-          motor_states[stop_index].control_output_suspended = 1U;
-          motor_states[stop_index].velocity_mode = 0U;
-          motor_states[stop_index].position_speed_mode = 0U;
-          motor_states[stop_index].raw_velocity_mode = 0U;
-          motor_states[stop_index].velocity_command_rad_s = 0.0f;
-          motor_states[stop_index].raw_motor_velocity_rad_s = 0.0f;
-          motor_states[stop_index].command_velocity_rad_s = 0.0f;
+          int hard_trip = (fabsf(motor->feedback_torque_nm) >
+                           motor->torque_limit_nm * MOTOR_TORQUE_HARD_MULT);
+          motor->torque_over_ms += elapsed_ms;
+          if (hard_trip || motor->torque_over_ms >= MOTOR_TORQUE_DEBOUNCE_MS)
+          {
+            /* 任一电机持续超软阈值 >= 25 ms（或瞬时超 1.5x 硬阈值）：
+             * 停止轨迹并锁存，锁定全部 12 轴当前反馈位置，进入 0.25 s 退刚度 + 纯阻尼缓降，
+             * 避免 12 kg 机身直接砸地；落稳或超时后自动切零输出锁存，需收到 SZ 后解除。 */
+            motor_usb_control_started = 0U;
+            motor_usb_motion_active = 0U;
+            motor_usb_torque_latched = 1U;
+            motor_usb_torque_report_pending = 1U;
+            motor_usb_torque_trip_axis = motor->axis_label;
+            motor_usb_torque_protect_state = MOTOR_TORQUE_PROTECT_FADE_DAMP;
+            motor_usb_torque_trip_tick = now;
+            motor_usb_torque_still_ms = 0U;
+            motor_usb_torque_hard_trip = (uint8_t)(hard_trip ? 1U : 0U);
+            for (uint8_t stop_index = 0U; stop_index < MOTOR_COUNT; stop_index++)
+            {
+              MotorState_t *sm = &motor_states[stop_index];
+              int sm_fresh = (sm->feedback_seen != 0U &&
+                              (uint32_t)(now - sm->last_feedback_tick) <= MOTOR_FEEDBACK_FRESH_MS);
+              sm->torque_hold_position_rad = sm_fresh ? sm->feedback_position_rad : sm->command_position_rad;
+              sm->torque_over_ms = 0U;
+              sm->control_output_suspended = 1U;
+              sm->velocity_mode = 0U;
+              sm->position_speed_mode = 0U;
+              sm->raw_velocity_mode = 0U;
+              sm->velocity_command_rad_s = 0.0f;
+              sm->raw_motor_velocity_rad_s = 0.0f;
+              Motorevo_ResetPositionReference(sm);
+            }
+            break;
+          }
         }
-        break;
+        else
+        {
+          motor->torque_over_ms = 0U;
+        }
       }
+    }
+    else
+    {
+      for (uint8_t motor_index = 0U; motor_index < MOTOR_COUNT; motor_index++)
+      {
+        motor_states[motor_index].torque_over_ms = 0U;
+      }
+    }
+  }
+  else if (motor_usb_torque_protect_state == MOTOR_TORQUE_PROTECT_FADE_DAMP)
+  {
+    uint32_t damp_elapsed = now - motor_usb_torque_trip_tick;
+    if (damp_elapsed >= MOTOR_TORQUE_DAMP_MIN_MS)
+    {
+      int all_still = 1;
+      for (uint8_t motor_index = 0U; motor_index < MOTOR_COUNT; motor_index++)
+      {
+        const MotorState_t *motor = &motor_states[motor_index];
+        if (motor->feedback_seen != 0U &&
+            (uint32_t)(now - motor->last_feedback_tick) <= MOTOR_FEEDBACK_FRESH_MS &&
+            fabsf(motor->feedback_velocity_rad_s) >= MOTOR_TORQUE_STILL_VEL_RAD_S)
+        {
+          all_still = 0;
+          break;
+        }
+      }
+      if (all_still)
+      {
+        motor_usb_torque_still_ms += elapsed_ms;
+      }
+      else
+      {
+        motor_usb_torque_still_ms = 0U;
+      }
+    }
+    if (motor_usb_torque_still_ms >= MOTOR_TORQUE_STILL_HOLD_MS ||
+        damp_elapsed >= MOTOR_TORQUE_DAMP_MAX_MS)
+    {
+      motor_usb_torque_protect_state = MOTOR_TORQUE_PROTECT_LATCHED;
     }
   }
 #endif
@@ -1792,6 +1893,28 @@ static void Motorevo_RunControlCycle(uint32_t now)
       /* Motor ID 从 1 开始，因此 ID=n 对应广播帧中的第 n 个 8 字节槽位。 */
       uint32_t slot_offset = ((uint32_t)motor->id - 1U) * 8U;
 
+#if !DOGH7_ECHO_DEMO && !DOGH7_MOTOR1_CALIBRATION
+      if (motor_usb_torque_protect_state == MOTOR_TORQUE_PROTECT_FADE_DAMP)
+      {
+        uint32_t damp_elapsed = now - motor_usb_torque_trip_tick;
+        float kp_scale = 0.0f;
+        if (motor_usb_torque_hard_trip == 0U && damp_elapsed < MOTOR_TORQUE_KP_FADE_MS)
+        {
+          kp_scale = 1.0f - (float)damp_elapsed / (float)MOTOR_TORQUE_KP_FADE_MS;
+        }
+        float kd_blend = 1.0f - kp_scale;
+        float kp_eff = motor->mit_kp * kp_scale;
+        float kd_eff = motor->mit_kd * kp_scale + motor->damp_kd * kd_blend;
+        Motorevo_PackMit(motor->torque_hold_position_rad,
+                         0.0f,
+                         kp_eff,
+                         kd_eff,
+                         MOTOR_MIT_TORQUE,
+                         motor,
+                         &broadcast_data[slot_offset]);
+        continue;
+      }
+#endif
 #if !DOGH7_ECHO_DEMO
       if (motor_usb_control_started == 0U || motor->control_output_suspended) continue;
 #endif
@@ -2191,12 +2314,15 @@ static void Motorevo_ReportFeedback(uint32_t now)
     const WtImuData *imu = WtImu_GetData();
     int imu_seen_angle = (imu->valid_mask & WT_IMU_VALID_ANGLE) != 0U;
     int imu_seen_gyro = (imu->valid_mask & WT_IMU_VALID_GYRO) != 0U;
+    int imu_seen_accel = (imu->valid_mask & WT_IMU_VALID_ACCEL) != 0U;
     uint32_t age_angle = imu_seen_angle ? (uint32_t)(now - imu->received_at[2]) : UINT32_MAX;
     uint32_t age_gyro = imu_seen_gyro ? (uint32_t)(now - imu->received_at[1]) : UINT32_MAX;
+    uint32_t age_accel = imu_seen_accel ? (uint32_t)(now - imu->received_at[0]) : UINT32_MAX;
     int fresh_angle = imu_seen_angle && (age_angle <= WT_IMU_FRESH_MS);
     int fresh_gyro = imu_seen_gyro && (age_gyro <= WT_IMU_FRESH_MS);
+    int fresh_accel = imu_seen_accel && (age_accel <= WT_IMU_FRESH_MS);
     int n;
-    if (!imu_seen_angle && !imu_seen_gyro)
+    if (!imu_seen_angle && !imu_seen_gyro && !imu_seen_accel)
     {
       WtImuDiagnostics diag = WtImu_GetDiagnostics();
       n = snprintf(message + used, sizeof(message) - used,
@@ -2204,10 +2330,11 @@ static void Motorevo_ReportFeedback(uint32_t now)
                    (unsigned long)now, (unsigned long)diag.rx_bytes,
                    (unsigned long)diag.uart_errors, (unsigned long)diag.checksum_errors);
     }
-    else if (!fresh_angle && !fresh_gyro)
+    else if (!fresh_angle && !fresh_gyro && !fresh_accel)
     {
       WtImuDiagnostics diag = WtImu_GetDiagnostics();
       uint32_t stale_age = age_angle < age_gyro ? age_angle : age_gyro;
+      if (age_accel < stale_age) stale_age = age_accel;
       n = snprintf(message + used, sizeof(message) - used,
                    "[%lu ms] IMU STALE | age=%lu ms | rx=%lu | err=%lu | csum=%lu\r\n",
                    (unsigned long)now, (unsigned long)stale_age,
@@ -2218,6 +2345,7 @@ static void Motorevo_ReportFeedback(uint32_t now)
     {
       char roll[24] = "---", pitch[24] = "---", yaw[24] = "---";
       char gx[24] = "---", gy[24] = "---", gz[24] = "---";
+      char ax[24] = "---", ay[24] = "---", az[24] = "---";
       uint32_t imu_age = 0U;
       if (fresh_angle)
       {
@@ -2233,10 +2361,18 @@ static void Motorevo_ReportFeedback(uint32_t now)
         Motorevo_FormatFeedbackValue(gz, sizeof(gz), imu->gyro_rad_s[2], 3U);
         if (age_gyro > imu_age) imu_age = age_gyro;
       }
+      if (fresh_accel)
+      {
+        Motorevo_FormatFeedbackValue(ax, sizeof(ax), imu->accel_g[0], 3U);
+        Motorevo_FormatFeedbackValue(ay, sizeof(ay), imu->accel_g[1], 3U);
+        Motorevo_FormatFeedbackValue(az, sizeof(az), imu->accel_g[2], 3U);
+        if (age_accel > imu_age) imu_age = age_accel;
+      }
       n = snprintf(message + used, sizeof(message) - used,
                    "[%lu ms] IMU roll=%s deg | pitch=%s deg | yaw=%s deg"
-                   " | gyro_x=%s rad/s | gyro_y=%s rad/s | gyro_z=%s rad/s | age=%lu ms\r\n",
-                   (unsigned long)now, roll, pitch, yaw, gx, gy, gz, (unsigned long)imu_age);
+                   " | gyro_x=%s rad/s | gyro_y=%s rad/s | gyro_z=%s rad/s | age=%lu ms"
+                   " | accel_x=%s g | accel_y=%s g | accel_z=%s g\r\n",
+                   (unsigned long)now, roll, pitch, yaw, gx, gy, gz, (unsigned long)imu_age, ax, ay, az);
     }
     if (n < 0 || (size_t)n >= sizeof(message) - used) return;
     used += (size_t)n;
@@ -2606,6 +2742,10 @@ static void Motorevo_ApplyUsbCommand(const MotorCommand *command, uint32_t now)
     motor_usb_torque_latched = 0U;
     motor_usb_torque_report_pending = 0U;
     motor_usb_torque_trip_axis = '\0';
+    motor_usb_torque_protect_state = MOTOR_TORQUE_PROTECT_NONE;
+    motor_usb_torque_still_ms = 0U;
+    motor_usb_torque_hard_trip = 0U;
+    for (uint8_t i = 0U; i < MOTOR_COUNT; i++) motor_states[i].torque_over_ms = 0U;
 #endif
     Motorevo_HoldPosition(now);
     Motorevo_ReportCommandFeedback(now);
@@ -2713,6 +2853,7 @@ static void Motorevo_ApplyUsbCommand(const MotorCommand *command, uint32_t now)
     target->position_speed_mode = 0U;
     target->raw_velocity_mode = 1U;
     target->velocity_command_rad_s = 0.0f;
+    Motorevo_ResetPositionReference(target);
     /* 直接按电机侧原生速度下发：+ 为电机正转、- 为电机反转，不受减速比与装配方向取反影响。 */
     target->raw_motor_velocity_rad_s = cmd_motor_vel * MOTOR_NATIVE_CW_SIGN;
 #if DOGH7_MOTOR1_CALIBRATION
@@ -2835,9 +2976,16 @@ static void Motorevo_ServiceUsb(uint32_t now)
   if (motor_usb_session != UsbMotor_Session() || (motor_usb_connected != 0U && !connected))
   {
 #if !DOGH7_MOTOR1_CALIBRATION
-    motor_usb_torque_latched = 0U;
-    motor_usb_torque_report_pending = 0U;
-    motor_usb_torque_trip_axis = '\0';
+    if (motor_usb_torque_protect_state != MOTOR_TORQUE_PROTECT_FADE_DAMP)
+    {
+      motor_usb_torque_latched = 0U;
+      motor_usb_torque_report_pending = 0U;
+      motor_usb_torque_trip_axis = '\0';
+      motor_usb_torque_protect_state = MOTOR_TORQUE_PROTECT_NONE;
+      motor_usb_torque_still_ms = 0U;
+      motor_usb_torque_hard_trip = 0U;
+      for (uint8_t i = 0U; i < MOTOR_COUNT; i++) motor_states[i].torque_over_ms = 0U;
+    }
 #endif
     Motorevo_HoldPosition(now);
     MotorCommand_Reset(&motor_usb_parser);

@@ -502,10 +502,10 @@ static void test_outside_limits_reject_all_axes(void)
 
 static void test_torque_limits_and_latch(void)
 {
-  /* A/D/a/d limit = 6 Nm, all others = 18 Nm; latch blocks motion until SZ. */
+  /* A/D/a/d limit = 8 Nm, all others = 18 Nm; latch blocks motion until SZ. */
   for (unsigned i = 0; i < MOTOR_COUNT; i++)
   {
-    float limit = (i % 3U == 0U) ? 6.0f : 18.0f;
+    float limit = (i % 3U == 0U) ? 8.0f : 18.0f;
     assert(motor_states[i].torque_limit_nm == limit);
     fresh_zero();
     motor_states[i].feedback_torque_nm = limit - 0.1f;
