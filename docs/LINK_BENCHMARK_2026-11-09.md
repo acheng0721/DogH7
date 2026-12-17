@@ -119,11 +119,11 @@ UDP 约 44.4 倍于本次 115200 波特率串口的有效吞吐。
 当前固件仅通过 USB 通信，不再支持物理 USART1 或 UDP 复测；历史实测文件仍保留。
 USB 复测方法见 [USB FS CDC 使用说明](USB_FS_CDC.md)。历史结果如下：
 
-- [基础延迟与吞吐原始 JSON（含每个 RTT 样本）](../measurements/links-2026-11-09.json)
-- [30 秒连续测试 JSON](../measurements/links-continuous-2026-11-09.json)
-- [固定频率与过载 JSON](../measurements/udp-paced-2026-11-09.json)
-- [固件哈希与板上计数 JSON](../measurements/links-2026-11-09-metadata.json)
-- [ST-Link 最终读数原文](../measurements/links-2026-11-09-diagnostics.txt)
+- [基础延迟与吞吐原始 JSON（含每个 RTT 样本）](measurements/links-2026-11-09.json)
+- [30 秒连续测试 JSON](measurements/links-continuous-2026-11-09.json)
+- [固定频率与过载 JSON](measurements/udp-paced-2026-11-09.json)
+- [固件哈希与板上计数 JSON](measurements/links-2026-11-09-metadata.json)
+- [ST-Link 最终读数原文](measurements/links-2026-11-09-diagnostics.txt)
 
 本次 Echo 已通过烧录校验，Echo / Debug / Release 均编译通过；现有驱动和电机协议主机测试通过。
 这描述的是当时支持串口和 UDP 的 Echo 固件；当前版本只保留 USB 通信。

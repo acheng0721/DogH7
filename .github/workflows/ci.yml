@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "feat/**"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  host-tests-and-arch-check:
+    name: Host Unit Tests & Layer Isolation Check
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check layered architecture constraints
+        run: |
+          main_lines=$(wc -l < Core/Src/main.c)
+          echo "Core/Src/main.c lines: ${main_lines}"
+          test "${main_lines}" -lt 150
+
+          if grep -rn "HAL_" App/ Middleware/ Drivers/Devices/; then
+            echo "ERROR: Direct HAL_ reference found in upper layers!" >&2
+            exit 1
+          fi
+
+          if grep -rn "stm32h7" App/ Middleware/ Drivers/Devices/; then
+            echo "ERROR: Direct stm32h7 header reference found in upper layers!" >&2
+            exit 1
+          fi
+
+      - name: Run host C (ASan+UBSan) and Python test suite
+        run: python3 -B tests/run_host_tests.py
+
+  firmware-build:
+    name: Build STM32H743 Firmware Presets
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Arm GNU Toolchain, CMake, and Ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi
+
+      - name: Build Debug preset
+        run: ./scripts/build.sh Debug
+
+      - name: Build Release preset
+        run: ./scripts/build.sh Release
+
+      - name: Build Echo preset
+        run: ./scripts/build.sh Echo
+
+      - name: Build Motor1Calibration preset
+        run: ./scripts/build.sh Motor1Calibration

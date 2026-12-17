@@ -93,7 +93,7 @@ VS Code 请选择 `USB Echo with OpenOCD`，按 F5，运行 `build/Echo/DogH7.el
 
 ```bash
 python3 -B tools/usb_echo.py --device /dev/ttyACM0 --text 'hello USB FS'
-python3 -B tools/usb_echo.py --device /dev/ttyACM0 --benchmark --seconds 30 --output measurements/usb-fs-new.json
+python3 -B tools/usb_echo.py --device /dev/ttyACM0 --benchmark --seconds 30 --output docs/measurements/usb-fs-new.json
 ```
 
 工具先校验文本和包含 00/FF 的 512 字节二进制回显，然后测 32/128/512 字节 RTT 和有效吞吐。
@@ -160,9 +160,9 @@ UDP 约 0.99 ms；不能把小包延迟优势推广到全部长度。
 此前串口、UDP 的 30 秒有效吞吐分别为 11.54 / 512.77 kB/s，见
 [之前的串口与 UDP 测量说明](LINK_BENCHMARK_2026-11-09.md)。这些为分开测试的结果。
 
-- [本次完整 RTT 样本与吞吐](../measurements/usb-fs-2026-11-09.json)
-- [固件 SHA-256、板上计数与复位记录](../measurements/usb-fs-2026-11-09-metadata.json)
-- [连续测试后的 ST-Link 读数](../measurements/usb-fs-2026-11-09-diagnostics.txt)
+- [本次完整 RTT 样本与吞吐](measurements/usb-fs-2026-11-09.json)
+- [固件 SHA-256、板上计数与复位记录](measurements/usb-fs-2026-11-09-metadata.json)
+- [连续测试后的 ST-Link 读数](measurements/usb-fs-2026-11-09-diagnostics.txt)
 
 `DogH7.ioc`、`main.c`、`usbd_conf.c`、`usbd_cdc_if.c` 已在工程副本中再次经 CubeMX
 6.16 重新生成并逐文件比较，内容一致。Echo / Debug / Release 均编译通过。
@@ -194,7 +194,7 @@ USB 回显与串口回显互相独立；每条通道的数据只返回到原通�
 - 本轮电脑未识别到 CH340/USART1 转接器；USART1 配置、收发实现和中断入口已保留并完成编译核对，
   本轮未重新进行物理串口收发测量。
 
-原始 USB 检查记录见 [移除 W5500 后的 USB 实测](../measurements/usb-without-w5500-2026-11-09.json)。
+原始 USB 检查记录见 [移除 W5500 后的 USB 实测](measurements/usb-without-w5500-2026-11-09.json)。
 
 ## 当前 CubeMX 配置：仅 USB 通信
 

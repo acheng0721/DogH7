@@ -1,373 +1,355 @@
-#include "main.h"
+/* Exercise 12-motor conversions, dual-bus broadcast, startup rollback, fault recovery & torque fade. */
+#include "dog_controller.h"
+#include "motor_mock.h"
+#include "motor_motorevo.h"
 #include <assert.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <string.h>
 #include <stdio.h>
-#include "motor_command.h"
+#include <string.h>
 
-static HAL_StatusTypeDef Motorevo_SendFrame(uint8_t bus, uint16_t id, uint32_t length, const uint8_t *data);
-static HAL_StatusTypeDef Motorevo_Enable(uint8_t bus, uint8_t id);
-HAL_StatusTypeDef Motorevo_Disable(uint8_t bus, uint8_t id);
-static HAL_StatusTypeDef Motorevo_SetControlModeMit(uint8_t bus, uint8_t id);
-static HAL_StatusTypeDef Motorevo_ClearFault(uint8_t bus, uint8_t id);
-static FDCAN_TypeDef fdcan1_regs, fdcan2_regs;
-static FDCAN_HandleTypeDef hfdcan1 = {&fdcan1_regs}, hfdcan2 = {&fdcan2_regs};
-#include "motor_control_under_test.inc"
-#include "motor_can_under_test.inc"
+static uint32_t s_tick;
+static uint32_t mock_tick(void *ctx) { (void)ctx; return s_tick; }
+static void mock_delay(void *ctx, uint32_t ms) { (void)ctx; s_tick += ms; }
 
-static uint32_t tick;
-uint32_t HAL_GetTick(void) { return tick; }
-void HAL_Delay(uint32_t milliseconds) { tick += milliseconds; }
-uint32_t HAL_FDCAN_GetError(void *handle)
-{
-  if (handle == &hfdcan1) return 42U;
-  if (handle == &hfdcan2) return 84U;
-  assert(0);
-  return 0U;
-}
-static uint8_t transmitted[MOTOR_CAN_BUS_COUNT][64];
-static uint16_t operations[128];
-static unsigned operation_count;
-static uint32_t transmissions[MOTOR_CAN_BUS_COUNT];
-static HAL_StatusTypeDef tx_result[MOTOR_CAN_BUS_COUNT];
-static uint8_t fail_mode_display_id, fail_enable_display_id;
-static HAL_StatusTypeDef Motorevo_SendFrame(uint8_t bus, uint16_t id, uint32_t length, const uint8_t *data)
-{
-  assert(bus < MOTOR_CAN_BUS_COUNT && id == 0x20 && length == FDCAN_DLC_BYTES_64);
-  memcpy(transmitted[bus], data, sizeof(transmitted[bus]));
-  transmissions[bus]++;
-  return tx_result[bus];
-}
+static DogController s_ctrl;
+static MotorDriver s_drv;
+static MotorMockCtx s_mock;
+
 static uint8_t display_id_of(uint8_t bus, uint8_t id)
 {
-  assert(bus < MOTOR_CAN_BUS_COUNT && id >= 1 && id <= 6);
+  assert(bus < MOTOR_CAN_BUS_COUNT && id >= 1U && id <= 6U);
   return (uint8_t)(bus * 6U + id);
 }
-static void record(uint8_t operation, uint8_t bus, uint8_t id)
+
+static void pack_axis_mit(const MotorAxisState *m, float pos_rad, float vel_rad_s,
+                          float kp, float kd, float tq, uint8_t out[8])
 {
-  uint8_t display_id = display_id_of(bus, id);
-  assert(operation_count < sizeof(operations) / sizeof(operations[0]));
-  operations[operation_count++] = (uint16_t)(((uint16_t)operation << 8) | display_id);
+  Motorevo_PackMitSlot(&m->cfg, m->position_zero_rad,
+                       m->cfg.position_min_deg, m->cfg.position_max_deg,
+                       pos_rad, vel_rad_s, kp, kd, tq, out);
 }
-static HAL_StatusTypeDef Motorevo_Enable(uint8_t bus, uint8_t id)
-{ record(0x40, bus, id); return display_id_of(bus, id) == fail_enable_display_id ? HAL_ERROR : HAL_OK; }
-HAL_StatusTypeDef Motorevo_Disable(uint8_t bus, uint8_t id)
-{ record(0x10, bus, id); return HAL_OK; }
-static HAL_StatusTypeDef Motorevo_SetControlModeMit(uint8_t bus, uint8_t id)
-{ record(0x20, bus, id); return display_id_of(bus, id) == fail_mode_display_id ? HAL_TIMEOUT : HAL_OK; }
-static HAL_StatusTypeDef Motorevo_ClearFault(uint8_t bus, uint8_t id)
-{ record(0x30, bus, id); return HAL_OK; }
 
 static void test_twelve_motor_dual_can(void)
 {
   assert(MOTOR_COUNT == 12U && MOTOR_CAN_BUS_COUNT == 2U);
-  assert(Motorevo_TryStartup() == HAL_OK);
-  assert(operation_count == 4U * MOTOR_COUNT);
-  for (unsigned i = 0; i < MOTOR_COUNT; i++)
-  {
-    assert(operations[2U * i] == (uint16_t)(0x1000U | (i + 1U)));
-    assert(operations[2U * i + 1U] == (uint16_t)(0x2000U | (i + 1U)));
-    assert(operations[2U * MOTOR_COUNT + 2U * i] == (uint16_t)(0x3000U | (i + 1U)));
-    assert(operations[2U * MOTOR_COUNT + 2U * i + 1U] == (uint16_t)(0x4000U | (i + 1U)));
+  MotorMock_ClearOps(&s_mock);
+  assert(DogController_TryStartup(&s_ctrl) == BSP_OK);
+  assert(s_mock.op_count == 4U * MOTOR_COUNT);
+  for (unsigned i = 0; i < MOTOR_COUNT; i++) {
+    assert(s_mock.ops[2U * i].op == MOTOR_MOCK_OP_DISABLE &&
+           display_id_of(s_mock.ops[2U * i].bus, s_mock.ops[2U * i].node_id) == i + 1U);
+    assert(s_mock.ops[2U * i + 1U].op == MOTOR_MOCK_OP_SET_MIT &&
+           display_id_of(s_mock.ops[2U * i + 1U].bus, s_mock.ops[2U * i + 1U].node_id) == i + 1U);
+    assert(s_mock.ops[2U * MOTOR_COUNT + 2U * i].op == MOTOR_MOCK_OP_CLEAR_FAULT &&
+           display_id_of(s_mock.ops[2U * MOTOR_COUNT + 2U * i].bus,
+                         s_mock.ops[2U * MOTOR_COUNT + 2U * i].node_id) == i + 1U);
+    assert(s_mock.ops[2U * MOTOR_COUNT + 2U * i + 1U].op == MOTOR_MOCK_OP_ENABLE &&
+           display_id_of(s_mock.ops[2U * MOTOR_COUNT + 2U * i + 1U].bus,
+                         s_mock.ops[2U * MOTOR_COUNT + 2U * i + 1U].node_id) == i + 1U);
   }
-  for (unsigned id = 1; id <= MOTOR_COUNT; id++)
-  {
-    operation_count = 0; fail_mode_display_id = (uint8_t)id;
-    assert(Motorevo_TryStartup() == HAL_TIMEOUT);
-    assert(operation_count == 2U * id); /* No motor enabled until all twelve mode replies succeed. */
-  }
-  fail_mode_display_id = 0;
-  for (unsigned id = 1; id <= MOTOR_COUNT; id++)
-  {
-    operation_count = 0; fail_enable_display_id = (uint8_t)id;
-    assert(Motorevo_TryStartup() == HAL_ERROR);
-    assert(operation_count == 3U * MOTOR_COUNT + 2U * id);
-    for (unsigned i = 0; i < MOTOR_COUNT; i++)
-      assert(operations[2U * MOTOR_COUNT + 2U * id + i] == (uint16_t)(0x1000U | (i + 1U)));
-  }
-  operation_count = 0; fail_enable_display_id = 0;
 
-  motor_usb_control_started = 0;
-  Motorevo_RunControlCycle(tick);
-  static const uint8_t neutral[8] = {0x7f,0xff,0x7f,0xf0,0,0,7,0xff};
+  for (unsigned id = 1U; id <= MOTOR_COUNT; id++) {
+    MotorMock_ClearOps(&s_mock);
+    s_mock.fail_mode_bus = (uint8_t)((id - 1U) / 6U);
+    s_mock.fail_mode_node_id = (uint8_t)(((id - 1U) % 6U) + 1U);
+    assert(DogController_TryStartup(&s_ctrl) == BSP_TIMEOUT);
+    assert(s_mock.op_count == 2U * id);
+  }
+  s_mock.fail_mode_node_id = 0U;
+
+  for (unsigned id = 1U; id <= MOTOR_COUNT; id++) {
+    MotorMock_ClearOps(&s_mock);
+    s_mock.fail_enable_bus = (uint8_t)((id - 1U) / 6U);
+    s_mock.fail_enable_node_id = (uint8_t)(((id - 1U) % 6U) + 1U);
+    assert(DogController_TryStartup(&s_ctrl) == BSP_ERROR);
+    assert(s_mock.op_count == 3U * MOTOR_COUNT + 2U * id);
+    for (unsigned i = 0; i < MOTOR_COUNT; i++) {
+      assert(s_mock.ops[2U * MOTOR_COUNT + 2U * id + i].op == MOTOR_MOCK_OP_DISABLE &&
+             display_id_of(s_mock.ops[2U * MOTOR_COUNT + 2U * id + i].bus,
+                           s_mock.ops[2U * MOTOR_COUNT + 2U * id + i].node_id) == i + 1U);
+    }
+  }
+  MotorMock_ClearOps(&s_mock);
+  s_mock.fail_enable_node_id = 0U;
+
+  /* In IDLE state, all 8 slots on both buses must be neutral. */
+  DogController_MarkReady(&s_ctrl, s_tick);
+  assert(s_ctrl.fsm.state == DOG_STATE_IDLE);
+  DogController_RunControlCycle(&s_ctrl, s_tick);
+  static const uint8_t neutral[8] = {0x7f, 0xff, 0x7f, 0xf0, 0, 0, 7, 0xff};
   for (unsigned bus = 0; bus < MOTOR_CAN_BUS_COUNT; bus++)
-    for (unsigned slot = 0; slot < 8; slot++)
-      assert(!memcmp(transmitted[bus] + slot * 8, neutral, 8));
+    for (unsigned slot = 0; slot < 8U; slot++)
+      assert(!memcmp(s_mock.last_broadcast[bus] + slot * 8U, neutral, 8U));
 
-  motor_usb_control_started = 1;
-  const float target[12] = {10,-20,-30,40,-50,25, 15,-25,-20,35,-45,15};
-  for (unsigned i = 0; i < MOTOR_COUNT; i++)
-  {
-    motor_states[i].target_position_rad = motor_states[i].command_position_rad = target[i] * MOTOR_DEG_TO_RAD;
-    motor_states[i].velocity_mode = 0;
-    motor_states[i].position_speed_mode = 0;
+  /* In RUNNING state, all 12 axes pack into their dual-bus slots and slots 6..7 stay neutral. */
+  DogFsm_Transition(&s_ctrl.fsm, DOG_STATE_RUNNING, s_tick, "TEST");
+  const float target[12] = {10, -20, -30, 40, -50, 25, 15, -25, -20, 35, -45, 15};
+  for (unsigned i = 0; i < MOTOR_COUNT; i++) {
+    s_ctrl.axes[i].target_position_rad  = target[i] * MOTOR_DEG_TO_RAD;
+    s_ctrl.axes[i].command_position_rad = target[i] * MOTOR_DEG_TO_RAD;
+    s_ctrl.axes[i].velocity_mode        = 0U;
+    s_ctrl.axes[i].position_speed_mode  = 0U;
+    s_ctrl.axes[i].control_output_suspended = 0U;
   }
-  uint32_t before0 = transmissions[0], before1 = transmissions[1];
-  Motorevo_RunControlCycle(tick + 5);
-  assert(transmissions[0] == before0 + 1 && transmissions[1] == before1 + 1);
-  for (unsigned i = 0; i < MOTOR_COUNT; i++)
-  {
+  uint32_t before0 = s_mock.broadcast_tx_count[0], before1 = s_mock.broadcast_tx_count[1];
+  DogController_RunControlCycle(&s_ctrl, s_tick + 5U);
+  assert(s_mock.broadcast_tx_count[0] == before0 + 1U && s_mock.broadcast_tx_count[1] == before1 + 1U);
+  for (unsigned i = 0; i < MOTOR_COUNT; i++) {
     uint8_t expected[8];
-    Motorevo_PackMit(target[i] * MOTOR_DEG_TO_RAD, 0, motor_states[i].mit_kp, motor_states[i].mit_kd,
-                     0, &motor_states[i], expected);
-    assert(!memcmp(transmitted[motor_states[i].bus] + (motor_states[i].id - 1U) * 8U, expected, 8));
+    pack_axis_mit(&s_ctrl.axes[i], target[i] * MOTOR_DEG_TO_RAD, 0.0f,
+                  s_ctrl.axes[i].cfg.mit_kp, s_ctrl.axes[i].cfg.mit_kd, 0.0f, expected);
+    assert(!memcmp(s_mock.last_broadcast[s_ctrl.axes[i].cfg.bus] + (s_ctrl.axes[i].cfg.id - 1U) * 8U,
+                   expected, 8U));
   }
   for (unsigned bus = 0; bus < MOTOR_CAN_BUS_COUNT; bus++)
-    for (unsigned slot = 6; slot < 8; slot++)
-      assert(!memcmp(transmitted[bus] + slot * 8, neutral, 8));
+    for (unsigned slot = 6U; slot < 8U; slot++)
+      assert(!memcmp(s_mock.last_broadcast[bus] + slot * 8U, neutral, 8U));
 
-  tx_result[0] = HAL_BUSY;
-  tx_result[1] = HAL_BUSY;
-  Motorevo_RunControlCycle(tick + 10);
-  assert(motor_control_tx_busy_count == 2);
-  for (unsigned i = 0; i < 6; i++) assert(motor_states[i].last_can_error == 42U);
-  for (unsigned i = 6; i < 12; i++) assert(motor_states[i].last_can_error == 84U);
-  tx_result[0] = tx_result[1] = HAL_OK;
+  s_mock.tx_result[0] = BSP_BUSY;
+  s_mock.tx_result[1] = BSP_BUSY;
+  s_mock.bus_error[0] = 42U;
+  s_mock.bus_error[1] = 84U;
+  DogController_RunControlCycle(&s_ctrl, s_tick + 10U);
+  assert(s_ctrl.tx_busy_count == 2U);
+  for (unsigned i = 0; i < 6U; i++) assert(s_ctrl.axes[i].last_can_error == 42U);
+  for (unsigned i = 6U; i < 12U; i++) assert(s_ctrl.axes[i].last_can_error == 84U);
+  s_mock.tx_result[0] = s_mock.tx_result[1] = BSP_OK;
 
   /* CAN timeout recovery works across all 12 motors on both buses. */
-  for (unsigned i = 0; i < MOTOR_COUNT; i++)
-  {
-    motor_states[i].feedback_seen = 1;
-    motor_states[i].last_feedback_tick = tick;
-    motor_states[i].feedback_status = MOTOR_CAN_TIMEOUT_FAULT_MASK;
-    motor_states[i].next_enable_retry_tick = 0;
+  MotorMock_ClearOps(&s_mock);
+  for (unsigned i = 0; i < MOTOR_COUNT; i++) {
+    s_ctrl.axes[i].feedback_seen = 1U;
+    s_ctrl.axes[i].last_feedback_tick = s_tick;
+    s_ctrl.axes[i].feedback_status = MOTOR_CAN_TIMEOUT_FAULT_MASK;
+    s_ctrl.axes[i].next_enable_retry_tick = 0U;
   }
-  Motorevo_ServiceFaultRecovery(tick);
-  assert(operation_count == MOTOR_COUNT);
-  for (unsigned i = 0; i < MOTOR_COUNT; i++) assert(operations[i] == (uint16_t)(0x3000U | (i + 1U)));
-  Motorevo_ServiceFaultRecovery(tick + MOTOR_RECOVERY_ENABLE_DELAY_MS);
-  assert(operation_count == 2U * MOTOR_COUNT);
-  for (unsigned i = 0; i < MOTOR_COUNT; i++)
-  {
-    assert(operations[MOTOR_COUNT + i] == (uint16_t)(0x4000U | (i + 1U)));
-    assert(motor_states[i].fault_recovery_count == 1);
+  DogController_ServiceFaultRecovery(&s_ctrl, s_tick);
+  assert(s_mock.op_count == MOTOR_COUNT);
+  for (unsigned i = 0; i < MOTOR_COUNT; i++) {
+    assert(s_mock.ops[i].op == MOTOR_MOCK_OP_CLEAR_FAULT &&
+           display_id_of(s_mock.ops[i].bus, s_mock.ops[i].node_id) == i + 1U);
+  }
+  DogController_ServiceFaultRecovery(&s_ctrl, s_tick + MOTOR_RECOVERY_ENABLE_DELAY_MS);
+  assert(s_mock.op_count == 2U * MOTOR_COUNT);
+  for (unsigned i = 0; i < MOTOR_COUNT; i++) {
+    assert(s_mock.ops[MOTOR_COUNT + i].op == MOTOR_MOCK_OP_ENABLE &&
+           display_id_of(s_mock.ops[MOTOR_COUNT + i].bus,
+                         s_mock.ops[MOTOR_COUNT + i].node_id) == i + 1U);
+    assert(s_ctrl.axes[i].fault_recovery_count == 1U);
   }
 
-  /* Over-torque smooth soft-landing protection: 60 ms debounce, zero-bang S-curve Kp fade -> strong Kd_damp -> latched neutral. */
-  for (unsigned i = 0; i < MOTOR_COUNT; i++)
-  {
+  /* Over-torque smooth soft-landing protection: 60 ms debounce, zero-bang S-curve Kp fade -> strong Kd_damp -> ESTOP neutral. */
+  for (unsigned i = 0; i < MOTOR_COUNT; i++) {
     float expected_limit = (i % 3U == 0U) ? 8.0f : ((i % 3U == 1U) ? 28.0f : 18.0f);
-    assert(motor_states[i].torque_limit_nm == expected_limit);
-    if (i % 3U == 0U)
-    {
-      assert(fabsf(motor_states[i].mit_kp - 18.0f) < 1e-4f);
-      assert(fabsf(motor_states[i].mit_kd - 0.55f) < 1e-4f);
-      assert(fabsf(motor_states[i].damp_kd - 1.60f) < 1e-4f);
+    assert(s_ctrl.axes[i].cfg.torque_limit_nm == expected_limit);
+    if (i % 3U == 0U) {
+      assert(fabsf(s_ctrl.axes[i].cfg.mit_kp - 18.0f) < 1e-4f);
+      assert(fabsf(s_ctrl.axes[i].cfg.mit_kd - 0.55f) < 1e-4f);
+      assert(fabsf(s_ctrl.axes[i].cfg.damp_kd - 1.60f) < 1e-4f);
+    } else if (i % 3U == 1U) {
+      assert(fabsf(s_ctrl.axes[i].cfg.mit_kp - 90.0f) < 1e-4f);
+      assert(fabsf(s_ctrl.axes[i].cfg.mit_kd - 4.00f) < 1e-4f);
+      assert(fabsf(s_ctrl.axes[i].cfg.damp_kd - 9.00f) < 1e-4f);
+    } else {
+      assert(fabsf(s_ctrl.axes[i].cfg.mit_kp - 90.0f) < 1e-4f);
+      assert(fabsf(s_ctrl.axes[i].cfg.mit_kd - 4.00f) < 1e-4f);
+      assert(fabsf(s_ctrl.axes[i].cfg.damp_kd - 7.00f) < 1e-4f);
     }
-    else if (i % 3U == 1U)
-    {
-      assert(fabsf(motor_states[i].mit_kp - 90.0f) < 1e-4f);
-      assert(fabsf(motor_states[i].mit_kd - 4.00f) < 1e-4f);
-      assert(fabsf(motor_states[i].damp_kd - 9.00f) < 1e-4f);
-    }
-    else
-    {
-      assert(fabsf(motor_states[i].mit_kp - 90.0f) < 1e-4f);
-      assert(fabsf(motor_states[i].mit_kd - 4.00f) < 1e-4f);
-      assert(fabsf(motor_states[i].damp_kd - 7.00f) < 1e-4f);
-    }
-    motor_usb_control_started = 1U;
-    motor_usb_motion_active = 1U;
-    motor_usb_torque_latched = 0U;
-    motor_usb_torque_report_pending = 0U;
-    motor_usb_torque_trip_axis = '\0';
-    motor_usb_torque_protect_state = MOTOR_TORQUE_PROTECT_NONE;
-    motor_usb_torque_still_ms = 0U;
-    motor_usb_torque_hard_trip = 0U;
-    uint32_t t = tick;
-    for (unsigned j = 0; j < MOTOR_COUNT; j++)
-    {
-      motor_states[j].feedback_seen = 1U;
-      motor_states[j].last_feedback_tick = t;
-      motor_states[j].feedback_position_rad = -20.0f * MOTOR_DEG_TO_RAD;
-      motor_states[j].feedback_velocity_rad_s = 0.5f;
-      motor_states[j].feedback_torque_nm = 0.5f;
-      motor_states[j].torque_over_ms = 0U;
-      motor_states[j].torque_hard_over_ms = 0U;
-      motor_states[j].torque_trip_overloaded = 0U;
-      motor_states[j].control_output_suspended = 0U;
-      motor_states[j].command_position_rad = motor_states[j].target_position_rad = -15.0f * MOTOR_DEG_TO_RAD;
-      motor_states[j].velocity_mode = 0U;
-      motor_states[j].position_speed_mode = 0U;
-    }
-    motor_last_position_update_tick = t;
 
-    /* Just under threshold must NOT trip. */
+    uint32_t t = s_tick;
+    DogFsm_Transition(&s_ctrl.fsm, DOG_STATE_RUNNING, t, "TEST_TORQUE");
+    s_ctrl.torque_report_pending = 0U;
+    s_ctrl.torque_trip_axis = '\0';
+    s_ctrl.torque_still_ms = 0U;
+    s_ctrl.torque_hard_trip = 0U;
+    for (unsigned j = 0; j < MOTOR_COUNT; j++) {
+      s_ctrl.axes[j].feedback_seen = 1U;
+      s_ctrl.axes[j].last_feedback_tick = t;
+      s_ctrl.axes[j].feedback_position_rad = -20.0f * MOTOR_DEG_TO_RAD;
+      s_ctrl.axes[j].feedback_velocity_rad_s = 0.5f;
+      s_ctrl.axes[j].feedback_torque_nm = 0.5f;
+      s_ctrl.axes[j].torque_over_ms = 0U;
+      s_ctrl.axes[j].torque_hard_over_ms = 0U;
+      s_ctrl.axes[j].torque_trip_overloaded = 0U;
+      s_ctrl.axes[j].control_output_suspended = 0U;
+      s_ctrl.axes[j].command_position_rad = -15.0f * MOTOR_DEG_TO_RAD;
+      s_ctrl.axes[j].target_position_rad  = -15.0f * MOTOR_DEG_TO_RAD;
+      s_ctrl.axes[j].velocity_mode = 0U;
+      s_ctrl.axes[j].position_speed_mode = 0U;
+    }
+    s_ctrl.last_position_update_tick = t;
+
     t += 5U;
-    for (unsigned j = 0; j < MOTOR_COUNT; j++) motor_states[j].last_feedback_tick = t;
-    motor_states[i].feedback_torque_nm = -(expected_limit - 0.05f);
-    Motorevo_RunControlCycle(t);
-    assert(motor_usb_control_started == 1U && motor_usb_torque_latched == 0U);
-    assert(motor_states[i].torque_over_ms == 0U);
+    for (unsigned j = 0; j < MOTOR_COUNT; j++) s_ctrl.axes[j].last_feedback_tick = t;
+    s_ctrl.axes[i].feedback_torque_nm = -(expected_limit - 0.05f);
+    DogController_RunControlCycle(&s_ctrl, t);
+    assert(s_ctrl.fsm.state == DOG_STATE_RUNNING && s_ctrl.axes[i].torque_over_ms == 0U);
 
-    /* Brief 55 ms (11 * 5 ms) spike must NOT trip (debounce = 60 ms). */
-    motor_states[i].feedback_torque_nm = (i % 2U == 0U ? 1.0f : -1.0f) * (expected_limit + 0.05f);
-    for (unsigned step = 0; step < 11U; step++)
-    {
+    s_ctrl.axes[i].feedback_torque_nm = (i % 2U == 0U ? 1.0f : -1.0f) * (expected_limit + 0.05f);
+    for (unsigned step = 0; step < 11U; step++) {
       t += 5U;
-      for (unsigned j = 0; j < MOTOR_COUNT; j++) motor_states[j].last_feedback_tick = t;
-      Motorevo_RunControlCycle(t);
-      assert(motor_usb_control_started == 1U && motor_usb_torque_latched == 0U);
+      for (unsigned j = 0; j < MOTOR_COUNT; j++) s_ctrl.axes[j].last_feedback_tick = t;
+      DogController_RunControlCycle(&s_ctrl, t);
+      assert(s_ctrl.fsm.state == DOG_STATE_RUNNING);
     }
 
-    /* 12th consecutive 5 ms tick (60 ms) trips into FADE_DAMP with ZERO t=0 torque cliff! */
+    /* 12th consecutive tick (60 ms) enters FAULT_DAMPING with ZERO t=0 torque cliff. */
     t += 5U;
-    for (unsigned j = 0; j < MOTOR_COUNT; j++) motor_states[j].last_feedback_tick = t;
-    Motorevo_RunControlCycle(t);
-    assert(motor_usb_control_started == 0U && motor_usb_motion_active == 0U);
-    assert(motor_usb_torque_latched == 1U && motor_usb_torque_report_pending == 1U);
-    assert(motor_usb_torque_trip_axis == motor_states[i].axis_label);
-    assert(motor_usb_torque_protect_state == MOTOR_TORQUE_PROTECT_FADE_DAMP);
-    assert(motor_usb_torque_hard_trip == 0U);
-    assert(motor_states[i].torque_trip_overloaded == 1U);
+    for (unsigned j = 0; j < MOTOR_COUNT; j++) s_ctrl.axes[j].last_feedback_tick = t;
+    DogController_RunControlCycle(&s_ctrl, t);
+    assert(s_ctrl.fsm.state == DOG_STATE_FAULT_DAMPING);
+    assert(s_ctrl.torque_report_pending == 1U && s_ctrl.torque_trip_axis == s_ctrl.axes[i].cfg.axis_label);
+    assert(s_ctrl.torque_hard_trip == 0U);
+    assert(s_ctrl.axes[i].torque_trip_overloaded == 1U);
     unsigned other = (i + 1U) % MOTOR_COUNT;
-    assert(motor_states[other].torque_trip_overloaded == 0U);
+    assert(s_ctrl.axes[other].torque_trip_overloaded == 0U);
     uint8_t t0_frame[8];
-    Motorevo_PackMit(-15.0f * MOTOR_DEG_TO_RAD, 0.0f,
-                     motor_states[other].mit_kp, motor_states[other].mit_kd,
-                     MOTOR_MIT_TORQUE, &motor_states[other], t0_frame);
-    assert(!memcmp(transmitted[motor_states[other].bus] + (motor_states[other].id - 1U) * 8U, t0_frame, 8));
+    pack_axis_mit(&s_ctrl.axes[other], -15.0f * MOTOR_DEG_TO_RAD, 0.0f,
+                  s_ctrl.axes[other].cfg.mit_kp, s_ctrl.axes[other].cfg.mit_kd,
+                  MOTOR_MIT_TORQUE, t0_frame);
+    assert(!memcmp(s_mock.last_broadcast[s_ctrl.axes[other].cfg.bus] +
+                       (s_ctrl.axes[other].cfg.id - 1U) * 8U,
+                   t0_frame, 8U));
 
-    /* At t_trip + 90 ms (midpoint of 180 ms tripped-axis S-curve), tripped axis outputs 50% Kp & blended pos/Kd. */
+    /* Midpoint of 180 ms tripped-axis S-curve (+90 ms). */
     t += 90U;
-    for (unsigned j = 0; j < MOTOR_COUNT; j++) motor_states[j].last_feedback_tick = t;
-    Motorevo_RunControlCycle(t);
+    for (unsigned j = 0; j < MOTOR_COUNT; j++) s_ctrl.axes[j].last_feedback_tick = t;
+    DogController_RunControlCycle(&s_ctrl, t);
     uint8_t mid_frame[8];
-    Motorevo_PackMit(-17.5f * MOTOR_DEG_TO_RAD, 0.0f,
-                     motor_states[i].mit_kp * 0.5f,
-                     motor_states[i].mit_kd * 0.5f + motor_states[i].damp_kd * 0.5f,
-                     MOTOR_MIT_TORQUE, &motor_states[i], mid_frame);
-    assert(!memcmp(transmitted[motor_states[i].bus] + (motor_states[i].id - 1U) * 8U, mid_frame, 8));
+    pack_axis_mit(&s_ctrl.axes[i], -17.5f * MOTOR_DEG_TO_RAD, 0.0f,
+                  s_ctrl.axes[i].cfg.mit_kp * 0.5f,
+                  s_ctrl.axes[i].cfg.mit_kd * 0.5f + s_ctrl.axes[i].cfg.damp_kd * 0.5f,
+                  MOTOR_MIT_TORQUE, mid_frame);
+    assert(!memcmp(s_mock.last_broadcast[s_ctrl.axes[i].cfg.bus] +
+                       (s_ctrl.axes[i].cfg.id - 1U) * 8U,
+                   mid_frame, 8U));
 
-    /* At t_trip + 400 ms (midpoint of 800 ms healthy-axis S-curve), healthy axis outputs 50% Kp while tripped axis is in pure damping. */
+    /* Midpoint of 800 ms healthy-axis S-curve (+400 ms). */
     t += 310U;
-    for (unsigned j = 0; j < MOTOR_COUNT; j++) motor_states[j].last_feedback_tick = t;
-    Motorevo_RunControlCycle(t);
+    for (unsigned j = 0; j < MOTOR_COUNT; j++) s_ctrl.axes[j].last_feedback_tick = t;
+    DogController_RunControlCycle(&s_ctrl, t);
     uint8_t healthy_mid[8];
-    Motorevo_PackMit(-17.5f * MOTOR_DEG_TO_RAD, 0.0f,
-                     motor_states[other].mit_kp * 0.5f,
-                     motor_states[other].mit_kd * 0.5f + motor_states[other].damp_kd * 0.5f,
-                     MOTOR_MIT_TORQUE, &motor_states[other], healthy_mid);
-    assert(!memcmp(transmitted[motor_states[other].bus] + (motor_states[other].id - 1U) * 8U, healthy_mid, 8));
+    pack_axis_mit(&s_ctrl.axes[other], -17.5f * MOTOR_DEG_TO_RAD, 0.0f,
+                  s_ctrl.axes[other].cfg.mit_kp * 0.5f,
+                  s_ctrl.axes[other].cfg.mit_kd * 0.5f + s_ctrl.axes[other].cfg.damp_kd * 0.5f,
+                  MOTOR_MIT_TORQUE, healthy_mid);
+    assert(!memcmp(s_mock.last_broadcast[s_ctrl.axes[other].cfg.bus] +
+                       (s_ctrl.axes[other].cfg.id - 1U) * 8U,
+                   healthy_mid, 8U));
 
-    /* At t_trip + 800 ms (after full S-curve fade), all 12 axes output pure strong passive damping. */
+    /* Full fade complete (+800 ms): pure strong passive damping on all 12 axes. */
     t += 400U;
-    for (unsigned j = 0; j < MOTOR_COUNT; j++) motor_states[j].last_feedback_tick = t;
-    Motorevo_RunControlCycle(t);
-    assert(motor_usb_torque_protect_state == MOTOR_TORQUE_PROTECT_FADE_DAMP);
-    for (unsigned j = 0; j < MOTOR_COUNT; j++)
-    {
+    for (unsigned j = 0; j < MOTOR_COUNT; j++) s_ctrl.axes[j].last_feedback_tick = t;
+    DogController_RunControlCycle(&s_ctrl, t);
+    assert(s_ctrl.fsm.state == DOG_STATE_FAULT_DAMPING);
+    for (unsigned j = 0; j < MOTOR_COUNT; j++) {
       uint8_t damp_frame[8];
-      Motorevo_PackMit(motor_states[j].torque_hold_position_rad, 0.0f,
-                       0.0f, motor_states[j].damp_kd, MOTOR_MIT_TORQUE, &motor_states[j], damp_frame);
-      assert(!memcmp(transmitted[motor_states[j].bus] + (motor_states[j].id - 1U) * 8U, damp_frame, 8));
+      pack_axis_mit(&s_ctrl.axes[j], s_ctrl.axes[j].torque_hold_position_rad, 0.0f,
+                    0.0f, s_ctrl.axes[j].cfg.damp_kd, MOTOR_MIT_TORQUE, damp_frame);
+      assert(!memcmp(s_mock.last_broadcast[s_ctrl.axes[j].cfg.bus] +
+                         (s_ctrl.axes[j].cfg.id - 1U) * 8U,
+                     damp_frame, 8U));
     }
 
-    /* Once landed and still (< 0.08 rad/s) after 1000 ms for 350 ms, transitions to LATCHED neutral zero output. */
-    for (unsigned j = 0; j < MOTOR_COUNT; j++) motor_states[j].feedback_velocity_rad_s = 0.01f;
-    t += 200U; /* t_trip + 1000 ms */
-    for (unsigned j = 0; j < MOTOR_COUNT; j++) motor_states[j].last_feedback_tick = t;
-    Motorevo_RunControlCycle(t);
-    assert(motor_usb_torque_protect_state == MOTOR_TORQUE_PROTECT_FADE_DAMP);
-    for (unsigned step = 0; step < 70U; step++)
-    {
+    /* Stillness hold after 1000 ms for 350 ms -> transitions to ESTOP neutral. */
+    for (unsigned j = 0; j < MOTOR_COUNT; j++) s_ctrl.axes[j].feedback_velocity_rad_s = 0.01f;
+    t += 200U;
+    for (unsigned j = 0; j < MOTOR_COUNT; j++) s_ctrl.axes[j].last_feedback_tick = t;
+    DogController_RunControlCycle(&s_ctrl, t);
+    assert(s_ctrl.fsm.state == DOG_STATE_FAULT_DAMPING);
+    for (unsigned step = 0; step < 70U; step++) {
       t += 5U;
-      for (unsigned j = 0; j < MOTOR_COUNT; j++) motor_states[j].last_feedback_tick = t;
-      Motorevo_RunControlCycle(t);
+      for (unsigned j = 0; j < MOTOR_COUNT; j++) s_ctrl.axes[j].last_feedback_tick = t;
+      DogController_RunControlCycle(&s_ctrl, t);
     }
-    assert(motor_usb_torque_protect_state == MOTOR_TORQUE_PROTECT_LATCHED);
+    assert(s_ctrl.fsm.state == DOG_STATE_ESTOP);
     for (unsigned bus = 0; bus < MOTOR_CAN_BUS_COUNT; bus++)
-      for (unsigned slot = 0; slot < 8; slot++)
-        assert(!memcmp(transmitted[bus] + slot * 8, neutral, 8));
-    tick = t + 10U;
+      for (unsigned slot = 0; slot < 8U; slot++)
+        assert(!memcmp(s_mock.last_broadcast[bus] + slot * 8U, neutral, 8U));
+    s_tick = t + 10U;
   }
 
-  /* Hard 1.6x threshold requires 15 ms (3 ticks) debounce and still performs smooth fast fade (100 ms tripped / 300 ms healthy). */
-  motor_usb_control_started = 1U;
-  motor_usb_motion_active = 1U;
-  motor_usb_torque_latched = 0U;
-  motor_usb_torque_report_pending = 0U;
-  motor_usb_torque_trip_axis = '\0';
-  motor_usb_torque_protect_state = MOTOR_TORQUE_PROTECT_NONE;
-  motor_usb_torque_still_ms = 0U;
-  motor_usb_torque_hard_trip = 0U;
-  motor_last_position_update_tick = tick;
-  for (unsigned j = 0; j < MOTOR_COUNT; j++)
-  {
-    motor_states[j].feedback_seen = 1U;
-    motor_states[j].last_feedback_tick = tick;
-    motor_states[j].feedback_position_rad = -15.0f * MOTOR_DEG_TO_RAD;
-    motor_states[j].command_position_rad = motor_states[j].target_position_rad = -12.0f * MOTOR_DEG_TO_RAD;
-    motor_states[j].feedback_velocity_rad_s = 0.5f;
-    motor_states[j].feedback_torque_nm = 0.2f;
-    motor_states[j].torque_over_ms = 0U;
-    motor_states[j].torque_hard_over_ms = 0U;
-    motor_states[j].torque_trip_overloaded = 0U;
-    motor_states[j].control_output_suspended = 0U;
+  /* Hard 1.6x threshold: 15 ms debounce, fast fade (100 ms tripped / 300 ms healthy). */
+  DogFsm_Transition(&s_ctrl.fsm, DOG_STATE_RUNNING, s_tick, "TEST_HARD");
+  s_ctrl.torque_report_pending = 0U;
+  s_ctrl.torque_trip_axis = '\0';
+  s_ctrl.torque_still_ms = 0U;
+  s_ctrl.torque_hard_trip = 0U;
+  s_ctrl.last_position_update_tick = s_tick;
+  for (unsigned j = 0; j < MOTOR_COUNT; j++) {
+    s_ctrl.axes[j].feedback_seen = 1U;
+    s_ctrl.axes[j].last_feedback_tick = s_tick;
+    s_ctrl.axes[j].feedback_position_rad = -15.0f * MOTOR_DEG_TO_RAD;
+    s_ctrl.axes[j].command_position_rad  = -12.0f * MOTOR_DEG_TO_RAD;
+    s_ctrl.axes[j].target_position_rad   = -12.0f * MOTOR_DEG_TO_RAD;
+    s_ctrl.axes[j].feedback_velocity_rad_s = 0.5f;
+    s_ctrl.axes[j].feedback_torque_nm = 0.2f;
+    s_ctrl.axes[j].torque_over_ms = 0U;
+    s_ctrl.axes[j].torque_hard_over_ms = 0U;
+    s_ctrl.axes[j].torque_trip_overloaded = 0U;
+    s_ctrl.axes[j].control_output_suspended = 0U;
   }
-  motor_states[0].feedback_torque_nm = 13.0f; /* > 8.0 * 1.6 = 12.8 Nm */
-  uint32_t ht = tick;
-  for (unsigned step = 0; step < 2U; step++)
-  {
+  s_ctrl.axes[0].feedback_torque_nm = 13.0f;
+  uint32_t ht = s_tick;
+  for (unsigned step = 0; step < 2U; step++) {
     ht += 5U;
-    for (unsigned j = 0; j < MOTOR_COUNT; j++) motor_states[j].last_feedback_tick = ht;
-    Motorevo_RunControlCycle(ht);
-    assert(motor_usb_torque_latched == 0U);
+    for (unsigned j = 0; j < MOTOR_COUNT; j++) s_ctrl.axes[j].last_feedback_tick = ht;
+    DogController_RunControlCycle(&s_ctrl, ht);
+    assert(s_ctrl.fsm.state == DOG_STATE_RUNNING);
   }
-  ht += 5U; /* 15 ms */
-  for (unsigned j = 0; j < MOTOR_COUNT; j++) motor_states[j].last_feedback_tick = ht;
-  Motorevo_RunControlCycle(ht);
-  assert(motor_usb_torque_latched == 1U && motor_usb_torque_hard_trip == 1U);
-  assert(motor_usb_torque_protect_state == MOTOR_TORQUE_PROTECT_FADE_DAMP);
-  /* Tripped axis finishes fast fade at +100 ms; healthy axis finishes at +300 ms. */
+  ht += 5U;
+  for (unsigned j = 0; j < MOTOR_COUNT; j++) s_ctrl.axes[j].last_feedback_tick = ht;
+  DogController_RunControlCycle(&s_ctrl, ht);
+  assert(s_ctrl.fsm.state == DOG_STATE_FAULT_DAMPING && s_ctrl.torque_hard_trip == 1U);
   ht += 100U;
-  for (unsigned j = 0; j < MOTOR_COUNT; j++) motor_states[j].last_feedback_tick = ht;
-  Motorevo_RunControlCycle(ht);
+  for (unsigned j = 0; j < MOTOR_COUNT; j++) s_ctrl.axes[j].last_feedback_tick = ht;
+  DogController_RunControlCycle(&s_ctrl, ht);
   uint8_t hard_damp[8];
-  Motorevo_PackMit(motor_states[0].torque_hold_position_rad, 0.0f,
-                   0.0f, motor_states[0].damp_kd, MOTOR_MIT_TORQUE, &motor_states[0], hard_damp);
-  assert(!memcmp(transmitted[0], hard_damp, 8));
-
-  motor_usb_torque_latched = 0U;
-  motor_usb_torque_report_pending = 0U;
-  motor_usb_torque_trip_axis = '\0';
-  motor_usb_torque_protect_state = MOTOR_TORQUE_PROTECT_NONE;
-  motor_usb_torque_still_ms = 0U;
-  motor_usb_torque_hard_trip = 0U;
+  pack_axis_mit(&s_ctrl.axes[0], s_ctrl.axes[0].torque_hold_position_rad, 0.0f,
+                0.0f, s_ctrl.axes[0].cfg.damp_kd, MOTOR_MIT_TORQUE, hard_damp);
+  assert(!memcmp(s_mock.last_broadcast[0], hard_damp, 8U));
+  DogFsm_Transition(&s_ctrl.fsm, DOG_STATE_IDLE, ht, "TEST_DONE");
 }
 
 static float native_position(const uint8_t frame[8])
 {
-  return Motorevo_UnmapU16((uint16_t)(((uint16_t)frame[0]<<8)|frame[1]),-12.5f,12.5f);
-}
-static float native_velocity(const uint8_t frame[8])
-{
-  return Motorevo_UnmapU12((uint16_t)(((uint16_t)frame[2]<<4)|(frame[3]>>4)),-10,10);
-}
-static void feedback(unsigned index, float degrees, float velocity)
-{
-  uint16_t p = Motorevo_MapU16(degrees * MOTOR_DEG_TO_RAD, -12.5f, 12.5f);
-  uint16_t v = Motorevo_MapU12(velocity, -10, 10);
-  uint8_t bytes[8] = {(uint8_t)(p>>8),(uint8_t)p,(uint8_t)(v>>4),(uint8_t)(v<<4),0,65,0,1};
-  FDCAN_RxHeaderTypeDef header = {FDCAN_STANDARD_ID, FDCAN_DATA_FRAME, FDCAN_DLC_BYTES_8, motor_states[index].id};
-  Motorevo_ProcessFeedbackFrame(motor_states[index].bus, &header, bytes);
+  return Motorevo_UnmapU16((uint16_t)(((uint16_t)frame[0] << 8) | frame[1]), -12.5f, 12.5f);
 }
 
-/* Exercise each physical axis across its entire interval, in all three modes and both directions. */
+static float native_velocity(const uint8_t frame[8])
+{
+  return Motorevo_UnmapU12((uint16_t)(((uint16_t)frame[2] << 4) | (frame[3] >> 4)), -10.0f, 10.0f);
+}
+
+static void inject_feedback(unsigned index, float degrees, float velocity)
+{
+  uint16_t p = Motorevo_MapU16(degrees * MOTOR_DEG_TO_RAD, -12.5f, 12.5f);
+  uint16_t v = Motorevo_MapU12(velocity, -10.0f, 10.0f);
+  MotorFeedbackFrame fb = {0};
+  fb.bus    = s_ctrl.axes[index].cfg.bus;
+  fb.id     = s_ctrl.axes[index].cfg.id;
+  fb.length = 8U;
+  fb.data[0] = (uint8_t)(p >> 8);
+  fb.data[1] = (uint8_t)p;
+  fb.data[2] = (uint8_t)(v >> 4);
+  fb.data[3] = (uint8_t)(v << 4);
+  fb.data[5] = 65U;
+  fb.data[7] = 1U;
+  DogController_ProcessFeedbackFrame(&s_ctrl, &fb, s_tick);
+}
+
 static void test_axis_limit_control(void)
 {
-  const float lower[12] = {-30,-90,-90,-30,-90,-90, -30,-90,-90,-30,-90,-90};
-  const float upper[12] = {60,0,90,60,0,90, 60,0,90,60,0,90};
-  for (unsigned i = 0; i < MOTOR_COUNT; i++)
-  {
-    assert(motor_states[i].position_min_deg == lower[i]);
-    assert(motor_states[i].position_max_deg == upper[i]);
-    for (unsigned mode = 0; mode < 3; mode++) /* 0=MIT PD, 1=pos+speed ramp, 2=velocity */
-      for (unsigned reverse = 0; reverse < 2; reverse++)
-      {
-        MotorState_t motor = motor_states[i];
+  const float lower[12] = {-30, -90, -90, -30, -90, -90, -30, -90, -90, -30, -90, -90};
+  const float upper[12] = {60, 0, 90, 60, 0, 90, 60, 0, 90, 60, 0, 90};
+  for (unsigned i = 0; i < MOTOR_COUNT; i++) {
+    assert(s_ctrl.axes[i].cfg.position_min_deg == lower[i]);
+    assert(s_ctrl.axes[i].cfg.position_max_deg == upper[i]);
+    for (unsigned mode = 0; mode < 3U; mode++) {
+      for (unsigned reverse = 0; reverse < 2U; reverse++) {
+        MotorAxisState motor = s_ctrl.axes[i];
         float start = (reverse ? upper[i] : lower[i]) * MOTOR_DEG_TO_RAD;
         float endpoint = (reverse ? lower[i] : upper[i]) * MOTOR_DEG_TO_RAD;
         motor.command_position_rad = start;
@@ -376,56 +358,57 @@ static void test_axis_limit_control(void)
         motor.velocity_mode = (mode == 2U) ? 1U : 0U;
         motor.position_speed_mode = (mode == 1U) ? 1U : 0U;
         motor.velocity_command_rad_s = reverse ? -0.3f : 0.3f;
-        motor.feedback_seen = 1;
+        motor.feedback_seen = 1U;
         uint8_t frame[8];
-        for (unsigned n = 0; n < 2200; n++)
-        {
-          tick += 5;
-          motor.last_feedback_tick = tick;
+        for (unsigned n = 0; n < 2200U; n++) {
+          s_tick += 5U;
+          motor.last_feedback_tick = s_tick;
           motor.feedback_position_rad = motor.command_position_rad;
           float previous = motor.command_position_rad;
-          Motorevo_RunMotorControl(&motor, tick, 0.005f, frame);
+          DogController_RunMotorControl(&s_ctrl, &motor, s_tick, 0.005f, frame);
           assert(motor.command_position_rad >= lower[i] * MOTOR_DEG_TO_RAD);
           assert(motor.command_position_rad <= upper[i] * MOTOR_DEG_TO_RAD);
-          if (mode != 0U)
+          if (mode != 0U) {
             assert(fabsf(motor.command_position_rad - previous) <= 0.001501f);
-          else
-          {
+          } else {
             assert(fabsf(motor.command_position_rad - endpoint) < 0.00001f);
             assert(fabsf(motor.command_velocity_rad_s) < 0.00001f);
             assert(fabsf(native_velocity(frame)) < 0.003f);
           }
-          float output = native_position(frame) / motor.gear_ratio * motor.direction * MOTOR_RAD_TO_DEG +
-                         motor.drive_zero_angle_deg;
+          float output = native_position(frame) / motor.cfg.gear_ratio * motor.cfg.direction * MOTOR_RAD_TO_DEG +
+                         motor.cfg.drive_zero_angle_deg;
           assert(output >= lower[i] && output <= upper[i]);
         }
         assert(fabsf(motor.command_position_rad - endpoint) < 0.00001f);
         assert(fabsf(motor.command_velocity_rad_s) < 0.00001f);
         assert(fabsf(native_velocity(frame)) < 0.003f);
-        if (mode == 2U)
-        {
+        if (mode == 2U) {
           motor.velocity_command_rad_s = -motor.velocity_command_rad_s;
           motor.feedback_position_rad = endpoint;
-          motor.last_feedback_tick = tick += 5;
-          Motorevo_RunMotorControl(&motor, tick, 0.005f, frame);
+          motor.last_feedback_tick = s_tick += 5U;
+          DogController_RunMotorControl(&s_ctrl, &motor, s_tick, 0.005f, frame);
           assert(reverse ? motor.command_position_rad > endpoint : motor.command_position_rad < endpoint);
         }
       }
+    }
   }
   puts("PASS: 12 axes (A..F, a..f) limits, MIT PD / pos+speed / velocity modes and endpoint holds.");
 }
 
 int main(void)
 {
+  MotorMock_Init(&s_drv, &s_mock);
+  const ClockOps clk = { .get_tick_ms = mock_tick, .delay_ms = mock_delay };
+  DogController_Init(&s_ctrl, &s_drv, NULL, NULL, NULL, &clk);
+
   uint8_t frames[MOTOR_COUNT][8];
-  for (unsigned i = 0; i < MOTOR_COUNT; i++)
-  {
-    motor_states[i].target_position_rad = motor_states[i].command_position_rad = -15.0f * MOTOR_DEG_TO_RAD;
-    motor_states[i].velocity_mode = 1;
-    motor_states[i].velocity_command_rad_s = 0.3f;
-    Motorevo_RunMotorControl(&motor_states[i], tick, 0.005f, frames[i]);
+  for (unsigned i = 0; i < MOTOR_COUNT; i++) {
+    s_ctrl.axes[i].target_position_rad  = -15.0f * MOTOR_DEG_TO_RAD;
+    s_ctrl.axes[i].command_position_rad = -15.0f * MOTOR_DEG_TO_RAD;
+    s_ctrl.axes[i].velocity_mode = 1U;
+    s_ctrl.axes[i].velocity_command_rad_s = 0.3f;
+    DogController_RunMotorControl(&s_ctrl, &s_ctrl.axes[i], s_tick, 0.005f, frames[i]);
   }
-  /* URDF-aligned directions: A/a +1(3:1), D/d -1(3:1), B/b -1, E/e +1, C/f +1, F/c -1 */
   assert(fabsf(native_velocity(frames[0]) - 0.9f) < 0.005f);
   assert(fabsf(native_velocity(frames[1]) + 0.3f) < 0.005f);
   assert(fabsf(native_velocity(frames[2]) - 0.3f) < 0.005f);
@@ -439,86 +422,79 @@ int main(void)
   assert(fabsf(native_velocity(frames[10]) - 0.3f) < 0.005f);
   assert(fabsf(native_velocity(frames[11]) - 0.3f) < 0.005f);
 
-  const float sample_deg[12] = {30,-30,20, 30,-30,20, 30,-30,20, 30,-30,20};
-  for (unsigned i = 0; i < MOTOR_COUNT; i++)
-  {
-    motor_states[i].velocity_mode = 0;
-    motor_states[i].position_speed_mode = 0;
-    Motorevo_ResetPositionReference(&motor_states[i]);
-    motor_states[i].target_position_rad = sample_deg[i] * MOTOR_DEG_TO_RAD;
+  const float sample_deg[12] = {30, -30, 20, 30, -30, 20, 30, -30, 20, 30, -30, 20};
+  for (unsigned i = 0; i < MOTOR_COUNT; i++) {
+    s_ctrl.axes[i].velocity_mode = 0U;
+    s_ctrl.axes[i].position_speed_mode = 0U;
+    DogController_ResetPositionReference(&s_ctrl.axes[i]);
+    s_ctrl.axes[i].target_position_rad = sample_deg[i] * MOTOR_DEG_TO_RAD;
   }
-  for (unsigned step = 0; step < 10; step++)
-  {
-    tick += 5;
+  for (unsigned step = 0; step < 10U; step++) {
+    s_tick += 5U;
     for (unsigned i = 0; i < MOTOR_COUNT; i++)
-      Motorevo_RunMotorControl(&motor_states[i], tick, 0.005f, frames[i]);
+      DogController_RunMotorControl(&s_ctrl, &s_ctrl.axes[i], s_tick, 0.005f, frames[i]);
   }
-  /* Knee drive zero = +60 deg -> URDF +30 deg is -30 deg from drive zero -> ±90 deg motor side. */
-  assert(fabsf(native_position(frames[0]) * MOTOR_RAD_TO_DEG + 90) < 0.03f);
-  assert(fabsf(native_position(frames[1]) * MOTOR_RAD_TO_DEG - 30) < 0.03f);
-  assert(fabsf(native_position(frames[2]) * MOTOR_RAD_TO_DEG - 20) < 0.03f);
-  assert(fabsf(native_position(frames[3]) * MOTOR_RAD_TO_DEG - 90) < 0.03f);
-  assert(fabsf(native_position(frames[4]) * MOTOR_RAD_TO_DEG + 30) < 0.03f);
-  assert(fabsf(native_position(frames[5]) * MOTOR_RAD_TO_DEG + 20) < 0.03f);
-  assert(fabsf(native_position(frames[6]) * MOTOR_RAD_TO_DEG + 90) < 0.03f);
-  assert(fabsf(native_position(frames[7]) * MOTOR_RAD_TO_DEG - 30) < 0.03f);
-  assert(fabsf(native_position(frames[8]) * MOTOR_RAD_TO_DEG + 20) < 0.03f);
-  assert(fabsf(native_position(frames[9]) * MOTOR_RAD_TO_DEG - 90) < 0.03f);
-  assert(fabsf(native_position(frames[10]) * MOTOR_RAD_TO_DEG + 30) < 0.03f);
-  assert(fabsf(native_position(frames[11]) * MOTOR_RAD_TO_DEG - 20) < 0.03f);
+  assert(fabsf(native_position(frames[0]) * MOTOR_RAD_TO_DEG + 90.0f) < 0.03f);
+  assert(fabsf(native_position(frames[1]) * MOTOR_RAD_TO_DEG - 30.0f) < 0.03f);
+  assert(fabsf(native_position(frames[2]) * MOTOR_RAD_TO_DEG - 20.0f) < 0.03f);
+  assert(fabsf(native_position(frames[3]) * MOTOR_RAD_TO_DEG - 90.0f) < 0.03f);
+  assert(fabsf(native_position(frames[4]) * MOTOR_RAD_TO_DEG + 30.0f) < 0.03f);
+  assert(fabsf(native_position(frames[5]) * MOTOR_RAD_TO_DEG + 20.0f) < 0.03f);
+  assert(fabsf(native_position(frames[6]) * MOTOR_RAD_TO_DEG + 90.0f) < 0.03f);
+  assert(fabsf(native_position(frames[7]) * MOTOR_RAD_TO_DEG - 30.0f) < 0.03f);
+  assert(fabsf(native_position(frames[8]) * MOTOR_RAD_TO_DEG + 20.0f) < 0.03f);
+  assert(fabsf(native_position(frames[9]) * MOTOR_RAD_TO_DEG - 90.0f) < 0.03f);
+  assert(fabsf(native_position(frames[10]) * MOTOR_RAD_TO_DEG + 30.0f) < 0.03f);
+  assert(fabsf(native_position(frames[11]) * MOTOR_RAD_TO_DEG - 20.0f) < 0.03f);
 
   const char *expected_labels = MOTOR_COMMAND_AXIS_LABELS;
-  for (unsigned i = 0; i < MOTOR_COUNT; i++)
-  {
-    MotorState_t *m = &motor_states[i];
-    assert(m->axis_label == expected_labels[i]);
-    assert(m->display_id == i + 1U);
-    assert(m->bus == (i < 6U ? MOTOR_CAN_BUS_1 : MOTOR_CAN_BUS_2));
-    assert(m->id == (i % 6U) + 1U);
-    feedback(i, (sample_deg[i] - m->drive_zero_angle_deg) * m->gear_ratio * m->direction,
-             0.3f * m->gear_ratio * m->direction);
-    assert(Motorevo_FindMotorIndex(m->bus, m->id) == (int)i);
-    if (i >= 6)
-    {
-      /* Rear legs a..f inherit front legs A..F parameters (rear hip-roll c/f negate C/F). */
-      MotorState_t *front = &motor_states[i - 6];
-      assert(m->gear_ratio == front->gear_ratio);
-      assert(m->direction == (i % 3U == 2U ? -front->direction : front->direction));
-      assert(m->drive_zero_angle_deg == front->drive_zero_angle_deg);
-      assert(m->position_min_deg == front->position_min_deg);
-      assert(m->position_max_deg == front->position_max_deg);
-      assert(m->mit_kp == front->mit_kp && m->mit_kd == front->mit_kd);
-      assert(!memcmp(m->range, front->range, sizeof(*m->range)));
+  for (unsigned i = 0; i < MOTOR_COUNT; i++) {
+    const MotorAxisState *m = &s_ctrl.axes[i];
+    assert(m->cfg.axis_label == expected_labels[i]);
+    assert(m->cfg.display_id == i + 1U);
+    assert(m->cfg.bus == (i < 6U ? MOTOR_CAN_BUS_1 : MOTOR_CAN_BUS_2));
+    assert(m->cfg.id == (i % 6U) + 1U);
+    inject_feedback(i, (sample_deg[i] - m->cfg.drive_zero_angle_deg) * m->cfg.gear_ratio * m->cfg.direction,
+                    0.3f * m->cfg.gear_ratio * m->cfg.direction);
+    assert(DogController_FindAxisIndex(&s_ctrl, m->cfg.bus, m->cfg.id) == (int)i);
+    if (i >= 6U) {
+      const MotorAxisState *front = &s_ctrl.axes[i - 6U];
+      assert(m->cfg.gear_ratio == front->cfg.gear_ratio);
+      assert(m->cfg.direction == (i % 3U == 2U ? -front->cfg.direction : front->cfg.direction));
+      assert(m->cfg.drive_zero_angle_deg == front->cfg.drive_zero_angle_deg);
+      assert(m->cfg.position_min_deg == front->cfg.position_min_deg);
+      assert(m->cfg.position_max_deg == front->cfg.position_max_deg);
+      assert(m->cfg.mit_kp == front->cfg.mit_kp && m->cfg.mit_kd == front->cfg.mit_kd);
+      assert(!memcmp(m->cfg.range, front->cfg.range, sizeof(*m->cfg.range)));
     }
   }
-  assert(Motorevo_FindMotorIndex(0, 0) == -1 && Motorevo_FindMotorIndex(0, 7) == -1);
-  assert(Motorevo_FindMotorIndex(1, 0) == -1 && Motorevo_FindMotorIndex(1, 7) == -1);
+  assert(DogController_FindAxisIndex(&s_ctrl, 0, 0) == -1 && DogController_FindAxisIndex(&s_ctrl, 0, 7) == -1);
+  assert(DogController_FindAxisIndex(&s_ctrl, 1, 0) == -1 && DogController_FindAxisIndex(&s_ctrl, 1, 7) == -1);
 
   float position_lsb_deg = (MOTOR_THETA_MAX - MOTOR_THETA_MIN) / 65535.0f * MOTOR_RAD_TO_DEG;
   for (unsigned i = 0; i < MOTOR_COUNT; i++)
-    assert(fabsf(motor_states[i].feedback_position_rad * MOTOR_RAD_TO_DEG - sample_deg[i]) <
-           position_lsb_deg / motor_states[i].gear_ratio + 0.0001f);
+    assert(fabsf(s_ctrl.axes[i].feedback_position_rad * MOTOR_RAD_TO_DEG - sample_deg[i]) <
+           position_lsb_deg / s_ctrl.axes[i].cfg.gear_ratio + 0.0001f);
 
-  /* Drive mechanical zero (0 deg motor-side) must report +60 deg for knees and 0 deg for hips/rolls. */
-  for (unsigned i = 0; i < MOTOR_COUNT; i++)
-  {
-    feedback(i, 0.0f, 0.0f);
-    assert(fabsf(motor_states[i].feedback_position_rad * MOTOR_RAD_TO_DEG -
-                 motor_states[i].drive_zero_angle_deg) <
-           position_lsb_deg / motor_states[i].gear_ratio + 0.0001f);
+  for (unsigned i = 0; i < MOTOR_COUNT; i++) {
+    inject_feedback(i, 0.0f, 0.0f);
+    assert(fabsf(s_ctrl.axes[i].feedback_position_rad * MOTOR_RAD_TO_DEG -
+                 s_ctrl.axes[i].cfg.drive_zero_angle_deg) <
+           position_lsb_deg / s_ctrl.axes[i].cfg.gear_ratio + 0.0001f);
   }
 
-  for (unsigned index = 0; index < MOTOR_COUNT; index++)
-    for (int angle = -110; angle <= 80; angle += 5)
-      for (int velocity = -1; velocity <= 1; velocity++)
-      {
-        MotorState_t *m = &motor_states[index];
-        Motorevo_PackMit(angle * MOTOR_DEG_TO_RAD, velocity * 0.5f, 30, 2, 0, m, frames[index]);
-        float output = native_position(frames[index]) / m->gear_ratio * m->direction * MOTOR_RAD_TO_DEG +
-                       m->drive_zero_angle_deg;
-        assert(output >= m->position_min_deg && output <= m->position_max_deg);
-        assert(fabsf(native_velocity(frames[index]) - velocity * 0.5f * m->gear_ratio * m->direction) < 0.005f);
+  for (unsigned index = 0; index < MOTOR_COUNT; index++) {
+    for (int angle = -110; angle <= 80; angle += 5) {
+      for (int velocity = -1; velocity <= 1; velocity++) {
+        const MotorAxisState *m = &s_ctrl.axes[index];
+        pack_axis_mit(m, (float)angle * MOTOR_DEG_TO_RAD, (float)velocity * 0.5f, 30.0f, 2.0f, 0.0f, frames[index]);
+        float output = native_position(frames[index]) / m->cfg.gear_ratio * m->cfg.direction * MOTOR_RAD_TO_DEG +
+                       m->cfg.drive_zero_angle_deg;
+        assert(output >= m->cfg.position_min_deg && output <= m->cfg.position_max_deg);
+        assert(fabsf(native_velocity(frames[index]) - (float)velocity * 0.5f * m->cfg.gear_ratio * m->cfg.direction) < 0.005f);
       }
+    }
+  }
 
   test_twelve_motor_dual_can();
   puts("PASS: twelve motor conversions, dual-FDCAN broadcast slots, startup rollback and timeout recovery.");

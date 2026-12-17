@@ -1,3 +1,4 @@
+//用于实现动作日志记录功能，包括启动动作会话、记录采样数据、计算统计信息以及获取采样数据和动作持续时间等功能。
 #include "motion_log.h"
 #include <math.h>
 #include <string.h>
