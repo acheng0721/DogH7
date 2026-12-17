@@ -74,6 +74,30 @@ static int parse(const char *data, MotorCommand *command)
   {
     result.kind = data[0] == 'S' ? MOTOR_COMMAND_STOP : MOTOR_COMMAND_QUERY;
   }
+  else if (data[0] == 'L')
+  {
+    if (data[1] == '\0')
+    {
+      result.kind = MOTOR_COMMAND_LOG_SUMMARY;
+    }
+    else if (data[1] == 'C' && data[2] == '\0')
+    {
+      result.kind = MOTOR_COMMAND_LOG_CLEAR;
+    }
+    else if (data[1] == 'D' && data[2] == '\0')
+    {
+      result.kind = MOTOR_COMMAND_LOG_DUMP;
+      result.axis = MOTOR_COMMAND_LOG_ALL_AXES;
+    }
+    else if (data[1] == 'D' && data[2] != '\0' && data[3] == '\0')
+    {
+      int axis = axis_index(data[2]);
+      if (axis < 0 || (uint8_t)axis >= MOTOR_COMMAND_AXIS_COUNT) return 0;
+      result.kind = MOTOR_COMMAND_LOG_DUMP;
+      result.axis = (uint8_t)axis;
+    }
+    else return 0;
+  }
   else if (axis_index(data[0]) >= 0 && data[1] == 'V')
   {
     int axis = axis_index(data[0]);

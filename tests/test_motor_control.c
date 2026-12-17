@@ -145,21 +145,28 @@ static void test_twelve_motor_dual_can(void)
     assert(motor_states[i].fault_recovery_count == 1);
   }
 
-  /* Over-torque soft-damping protection: 25 ms debounce, 250 ms Kp fade -> pure Kd_damp -> latched neutral. */
+  /* Over-torque smooth soft-landing protection: 60 ms debounce, zero-bang S-curve Kp fade -> strong Kd_damp -> latched neutral. */
   for (unsigned i = 0; i < MOTOR_COUNT; i++)
   {
-    float expected_limit = (i % 3U == 0U) ? 8.0f : 18.0f;
+    float expected_limit = (i % 3U == 0U) ? 8.0f : ((i % 3U == 1U) ? 28.0f : 18.0f);
     assert(motor_states[i].torque_limit_nm == expected_limit);
     if (i % 3U == 0U)
     {
-      assert(fabsf(motor_states[i].mit_kp - 12.0f) < 1e-4f);
-      assert(fabsf(motor_states[i].mit_kd - 0.44f) < 1e-4f);
-      assert(fabsf(motor_states[i].damp_kd - 0.70f) < 1e-4f);
+      assert(fabsf(motor_states[i].mit_kp - 18.0f) < 1e-4f);
+      assert(fabsf(motor_states[i].mit_kd - 0.55f) < 1e-4f);
+      assert(fabsf(motor_states[i].damp_kd - 1.60f) < 1e-4f);
+    }
+    else if (i % 3U == 1U)
+    {
+      assert(fabsf(motor_states[i].mit_kp - 90.0f) < 1e-4f);
+      assert(fabsf(motor_states[i].mit_kd - 4.00f) < 1e-4f);
+      assert(fabsf(motor_states[i].damp_kd - 9.00f) < 1e-4f);
     }
     else
     {
       assert(fabsf(motor_states[i].mit_kp - 90.0f) < 1e-4f);
       assert(fabsf(motor_states[i].mit_kd - 4.00f) < 1e-4f);
+      assert(fabsf(motor_states[i].damp_kd - 7.00f) < 1e-4f);
     }
     motor_usb_control_started = 1U;
     motor_usb_motion_active = 1U;
@@ -178,8 +185,10 @@ static void test_twelve_motor_dual_can(void)
       motor_states[j].feedback_velocity_rad_s = 0.5f;
       motor_states[j].feedback_torque_nm = 0.5f;
       motor_states[j].torque_over_ms = 0U;
+      motor_states[j].torque_hard_over_ms = 0U;
+      motor_states[j].torque_trip_overloaded = 0U;
       motor_states[j].control_output_suspended = 0U;
-      motor_states[j].command_position_rad = motor_states[j].target_position_rad = -20.0f * MOTOR_DEG_TO_RAD;
+      motor_states[j].command_position_rad = motor_states[j].target_position_rad = -15.0f * MOTOR_DEG_TO_RAD;
       motor_states[j].velocity_mode = 0U;
       motor_states[j].position_speed_mode = 0U;
     }
@@ -193,9 +202,9 @@ static void test_twelve_motor_dual_can(void)
     assert(motor_usb_control_started == 1U && motor_usb_torque_latched == 0U);
     assert(motor_states[i].torque_over_ms == 0U);
 
-    /* Brief 20 ms (4 * 5 ms) spike must NOT trip (debounce = 25 ms). */
+    /* Brief 55 ms (11 * 5 ms) spike must NOT trip (debounce = 60 ms). */
     motor_states[i].feedback_torque_nm = (i % 2U == 0U ? 1.0f : -1.0f) * (expected_limit + 0.05f);
-    for (unsigned step = 0; step < 4U; step++)
+    for (unsigned step = 0; step < 11U; step++)
     {
       t += 5U;
       for (unsigned j = 0; j < MOTOR_COUNT; j++) motor_states[j].last_feedback_tick = t;
@@ -203,7 +212,7 @@ static void test_twelve_motor_dual_can(void)
       assert(motor_usb_control_started == 1U && motor_usb_torque_latched == 0U);
     }
 
-    /* 5th consecutive 5 ms tick (25 ms) trips into FADE_DAMP (NOT immediate neutral free-fall!). */
+    /* 12th consecutive 5 ms tick (60 ms) trips into FADE_DAMP with ZERO t=0 torque cliff! */
     t += 5U;
     for (unsigned j = 0; j < MOTOR_COUNT; j++) motor_states[j].last_feedback_tick = t;
     Motorevo_RunControlCycle(t);
@@ -212,20 +221,39 @@ static void test_twelve_motor_dual_can(void)
     assert(motor_usb_torque_trip_axis == motor_states[i].axis_label);
     assert(motor_usb_torque_protect_state == MOTOR_TORQUE_PROTECT_FADE_DAMP);
     assert(motor_usb_torque_hard_trip == 0U);
+    assert(motor_states[i].torque_trip_overloaded == 1U);
+    unsigned other = (i + 1U) % MOTOR_COUNT;
+    assert(motor_states[other].torque_trip_overloaded == 0U);
+    uint8_t t0_frame[8];
+    Motorevo_PackMit(-15.0f * MOTOR_DEG_TO_RAD, 0.0f,
+                     motor_states[other].mit_kp, motor_states[other].mit_kd,
+                     MOTOR_MIT_TORQUE, &motor_states[other], t0_frame);
+    assert(!memcmp(transmitted[motor_states[other].bus] + (motor_states[other].id - 1U) * 8U, t0_frame, 8));
 
-    /* At t_trip + 125 ms (midpoint of 250 ms Kp fade), outputs 50% Kp and blended Kd. */
-    t += 125U;
+    /* At t_trip + 90 ms (midpoint of 180 ms tripped-axis S-curve), tripped axis outputs 50% Kp & blended pos/Kd. */
+    t += 90U;
     for (unsigned j = 0; j < MOTOR_COUNT; j++) motor_states[j].last_feedback_tick = t;
     Motorevo_RunControlCycle(t);
     uint8_t mid_frame[8];
-    Motorevo_PackMit(motor_states[i].torque_hold_position_rad, 0.0f,
+    Motorevo_PackMit(-17.5f * MOTOR_DEG_TO_RAD, 0.0f,
                      motor_states[i].mit_kp * 0.5f,
                      motor_states[i].mit_kd * 0.5f + motor_states[i].damp_kd * 0.5f,
                      MOTOR_MIT_TORQUE, &motor_states[i], mid_frame);
     assert(!memcmp(transmitted[motor_states[i].bus] + (motor_states[i].id - 1U) * 8U, mid_frame, 8));
 
-    /* At t_trip + 250 ms (after Kp fade), outputs pure passive damping (Kp=0, Kd=damp_kd) on all 12 axes. */
-    t += 125U;
+    /* At t_trip + 400 ms (midpoint of 800 ms healthy-axis S-curve), healthy axis outputs 50% Kp while tripped axis is in pure damping. */
+    t += 310U;
+    for (unsigned j = 0; j < MOTOR_COUNT; j++) motor_states[j].last_feedback_tick = t;
+    Motorevo_RunControlCycle(t);
+    uint8_t healthy_mid[8];
+    Motorevo_PackMit(-17.5f * MOTOR_DEG_TO_RAD, 0.0f,
+                     motor_states[other].mit_kp * 0.5f,
+                     motor_states[other].mit_kd * 0.5f + motor_states[other].damp_kd * 0.5f,
+                     MOTOR_MIT_TORQUE, &motor_states[other], healthy_mid);
+    assert(!memcmp(transmitted[motor_states[other].bus] + (motor_states[other].id - 1U) * 8U, healthy_mid, 8));
+
+    /* At t_trip + 800 ms (after full S-curve fade), all 12 axes output pure strong passive damping. */
+    t += 400U;
     for (unsigned j = 0; j < MOTOR_COUNT; j++) motor_states[j].last_feedback_tick = t;
     Motorevo_RunControlCycle(t);
     assert(motor_usb_torque_protect_state == MOTOR_TORQUE_PROTECT_FADE_DAMP);
@@ -237,13 +265,13 @@ static void test_twelve_motor_dual_can(void)
       assert(!memcmp(transmitted[motor_states[j].bus] + (motor_states[j].id - 1U) * 8U, damp_frame, 8));
     }
 
-    /* Once landed and still (< 0.08 rad/s) after 500 ms for 300 ms, transitions to LATCHED neutral zero output. */
+    /* Once landed and still (< 0.08 rad/s) after 1000 ms for 350 ms, transitions to LATCHED neutral zero output. */
     for (unsigned j = 0; j < MOTOR_COUNT; j++) motor_states[j].feedback_velocity_rad_s = 0.01f;
-    t += 250U; /* t_trip + 500 ms */
+    t += 200U; /* t_trip + 1000 ms */
     for (unsigned j = 0; j < MOTOR_COUNT; j++) motor_states[j].last_feedback_tick = t;
     Motorevo_RunControlCycle(t);
     assert(motor_usb_torque_protect_state == MOTOR_TORQUE_PROTECT_FADE_DAMP);
-    for (unsigned step = 0; step < 60U; step++)
+    for (unsigned step = 0; step < 70U; step++)
     {
       t += 5U;
       for (unsigned j = 0; j < MOTOR_COUNT; j++) motor_states[j].last_feedback_tick = t;
@@ -256,7 +284,7 @@ static void test_twelve_motor_dual_can(void)
     tick = t + 10U;
   }
 
-  /* Hard 1.5x threshold immediately skips 25 ms debounce AND 250 ms Kp fade -> pure damping on tick 1. */
+  /* Hard 1.6x threshold requires 15 ms (3 ticks) debounce and still performs smooth fast fade (100 ms tripped / 300 ms healthy). */
   motor_usb_control_started = 1U;
   motor_usb_motion_active = 1U;
   motor_usb_torque_latched = 0U;
@@ -269,17 +297,34 @@ static void test_twelve_motor_dual_can(void)
   for (unsigned j = 0; j < MOTOR_COUNT; j++)
   {
     motor_states[j].feedback_seen = 1U;
-    motor_states[j].last_feedback_tick = tick + 5U;
+    motor_states[j].last_feedback_tick = tick;
     motor_states[j].feedback_position_rad = -15.0f * MOTOR_DEG_TO_RAD;
+    motor_states[j].command_position_rad = motor_states[j].target_position_rad = -12.0f * MOTOR_DEG_TO_RAD;
     motor_states[j].feedback_velocity_rad_s = 0.5f;
     motor_states[j].feedback_torque_nm = 0.2f;
     motor_states[j].torque_over_ms = 0U;
+    motor_states[j].torque_hard_over_ms = 0U;
+    motor_states[j].torque_trip_overloaded = 0U;
     motor_states[j].control_output_suspended = 0U;
   }
-  motor_states[0].feedback_torque_nm = 12.2f; /* > 8.0 * 1.5 = 12.0 Nm */
-  Motorevo_RunControlCycle(tick + 5U);
+  motor_states[0].feedback_torque_nm = 13.0f; /* > 8.0 * 1.6 = 12.8 Nm */
+  uint32_t ht = tick;
+  for (unsigned step = 0; step < 2U; step++)
+  {
+    ht += 5U;
+    for (unsigned j = 0; j < MOTOR_COUNT; j++) motor_states[j].last_feedback_tick = ht;
+    Motorevo_RunControlCycle(ht);
+    assert(motor_usb_torque_latched == 0U);
+  }
+  ht += 5U; /* 15 ms */
+  for (unsigned j = 0; j < MOTOR_COUNT; j++) motor_states[j].last_feedback_tick = ht;
+  Motorevo_RunControlCycle(ht);
   assert(motor_usb_torque_latched == 1U && motor_usb_torque_hard_trip == 1U);
   assert(motor_usb_torque_protect_state == MOTOR_TORQUE_PROTECT_FADE_DAMP);
+  /* Tripped axis finishes fast fade at +100 ms; healthy axis finishes at +300 ms. */
+  ht += 100U;
+  for (unsigned j = 0; j < MOTOR_COUNT; j++) motor_states[j].last_feedback_tick = ht;
+  Motorevo_RunControlCycle(ht);
   uint8_t hard_damp[8];
   Motorevo_PackMit(motor_states[0].torque_hold_position_rad, 0.0f,
                    0.0f, motor_states[0].damp_kd, MOTOR_MIT_TORQUE, &motor_states[0], hard_damp);

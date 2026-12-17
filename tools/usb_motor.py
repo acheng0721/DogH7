@@ -7,6 +7,7 @@ import os
 import re
 import select
 import sys
+import termios
 import time
 
 from usb_cdc import UsbCdcPort
@@ -21,6 +22,9 @@ MAX_COMMAND_LENGTH = 512
 
 def validate(command, single_axis=False):
     if command in ("SZ", "QZ"):
+        return command
+    if not single_axis and (command in ("LZ", "LCZ", "LDZ") or
+                            re.fullmatch(rf"LD[{AXES}]Z", command)):
         return command
     if single_axis and command == "OAZ":
         return command
@@ -116,9 +120,10 @@ def main(single_axis=False):
     parser = argparse.ArgumentParser(description=(
         "仅控制 1 号电机并显示反馈，需要 Motor1Calibration 固件。" if single_axis else __doc__))
     parser.add_argument("--device", help="例如 /dev/ttyACM0；默认寻找唯一 CDC 端口")
-    parser.add_argument("--command", default="QZ", help="默认 QZ 只查询电机反馈")
-    parser.add_argument("--seconds", type=float, help="接收秒数：普通命令默认 2，自动找零默认等到完成、最多 150")
+    parser.add_argument("--command", default="QZ", help="默认 QZ 只查询电机反馈；也支持 LZ/LDAZ/LDZ/LCZ 读取单片机动作误差记录")
+    parser.add_argument("--seconds", type=float, help="接收秒数：普通命令默认 2，日志导出默认 8，自动找零默认最多 150")
     parser.add_argument("--rate", type=float, help="可选速度命令重发频率 Hz；默认只发送一次")
+    parser.add_argument("--out", help="可选：配合 LZ/LDZ/LD<轴>Z 将纯净的日志或 CSV 另存到文件")
     args = parser.parse_args()
     try:
         validate(args.command, single_axis=single_axis)
@@ -126,8 +131,9 @@ def main(single_axis=False):
         parser.error(str(error))
     homing = single_axis and args.command.startswith("H")
     zeroing = args.command.startswith("ZERO")
+    log_cmd = (not single_axis) and args.command.startswith("L")
     if args.seconds is None:
-        args.seconds = 150 if homing else 2
+        args.seconds = 150 if homing else (8 if log_cmd else 2)
     if not math.isfinite(args.seconds) or args.seconds <= 0:
         parser.error("seconds 必须为有限正数")
     if args.rate is not None and (not math.isfinite(args.rate) or not 0 < args.rate <= 200):
@@ -146,11 +152,23 @@ def main(single_axis=False):
     try:
         if single_axis:
             require_motor1_profile(link)
+        if log_cmd or (link.previous[3] & termios.ECHO):
+            # Flush any Linux TTY ECHO bounce and stale USB IN FIFO bytes after open().
+            write_all(link.fd, b"\n")
+            drain_until = time.monotonic() + 0.14
+            while time.monotonic() < drain_until:
+                if select.select([link.fd], [], [], 0.02)[0]:
+                    try:
+                        os.read(link.fd, 4096)
+                    except BlockingIOError:
+                        pass
         velocity = args.command.startswith("V")
         print(f"USB: {args.device}；发送 {args.command}", flush=True)
         start = time.monotonic()
         deadline, next_send = start + args.seconds, start
         sent = False
+        log_capturing = False
+        log_lines = []
         while time.monotonic() < deadline:
             now = time.monotonic()
             if (not sent or (velocity and args.rate is not None)) and now >= next_send:
@@ -172,6 +190,26 @@ def main(single_axis=False):
                 while b"\n" in received:
                     line, _, received = received.partition(b"\n")
                     text = line.decode("ascii", errors="replace").rstrip("\r")
+                    if log_cmd:
+                        if text == "OK LOG CLEAR":
+                            print(text, flush=True)
+                            return
+                        if text.startswith("LOG SUMMARY") or text.startswith("LOG DUMP") or text == "LOG EMPTY":
+                            log_capturing = True
+                        if log_capturing:
+                            if not args.out or text.startswith("LOG "):
+                                print(text, flush=True)
+                            if text not in ("LOG END", "LOG DUMP END"):
+                                log_lines.append(text)
+                            if text in ("LOG END", "LOG DUMP END"):
+                                if args.out:
+                                    with open(args.out, "w", encoding="utf-8") as fh:
+                                        fh.write("\n".join(log_lines) + "\n")
+                                    print(f"已保存到 {args.out}（共 {len(log_lines)} 行）", flush=True)
+                                return
+                        if text.startswith("ERR "):
+                            raise ValueError(f"板端报告：{text}")
+                        continue
                     print(text, flush=True)
                     if text.startswith("ERR "):
                         raise ValueError(f"板端报告：{text}")
@@ -188,6 +226,8 @@ def main(single_axis=False):
                             return
                 if len(received) > 4096:
                     raise ValueError("未收到合法的换行反馈；请确认烧录的是 USB 电机固件")
+        if log_cmd:
+            raise TimeoutError("未收到完整的单片机动作记录回复（LOG END / LOG DUMP END）")
         if zeroing:
             raise TimeoutError("未收到驱动器设零确认，请先用 QZ 检查实际角度")
         if not received_any:

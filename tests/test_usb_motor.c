@@ -502,10 +502,10 @@ static void test_outside_limits_reject_all_axes(void)
 
 static void test_torque_limits_and_latch(void)
 {
-  /* A/D/a/d limit = 8 Nm, all others = 18 Nm; latch blocks motion until SZ. */
+  /* A/D/a/d limit = 8 Nm, thigh B/E/b/e = 28 Nm, hip roll C/F/c/f = 18 Nm; latch blocks motion until SZ. */
   for (unsigned i = 0; i < MOTOR_COUNT; i++)
   {
-    float limit = (i % 3U == 0U) ? 8.0f : 18.0f;
+    float limit = (i % 3U == 0U) ? 8.0f : ((i % 3U == 1U) ? 28.0f : 18.0f);
     assert(motor_states[i].torque_limit_nm == limit);
     fresh_zero();
     motor_states[i].feedback_torque_nm = limit - 0.1f;
@@ -633,6 +633,76 @@ static void test_single_motor_velocity(void)
   for (unsigned i = 0; i < MOTOR_COUNT; i++) assert(motor_states[i].raw_velocity_mode == 0U);
 }
 
+static void test_motion_log_usb_commands(void)
+{
+  fresh_zero();
+  MotionLog_Clear(&motor_motion_log);
+  clear_output();
+  command("LZ");
+  assert(strstr(output, "LOG EMPTY") && strstr(output, "LOG END"));
+
+  /* Populate 15 frames of motion log with known knee A lag (+5.0 deg, +3.2 Nm). */
+  float tgt[MOTION_LOG_AXIS_COUNT] = {15.0f, -49.0f, 1.0f, 15.0f, -49.0f, 1.0f,
+                                      15.0f, -49.0f, 1.0f, 15.0f, -49.0f, 1.0f};
+  float act[MOTION_LOG_AXIS_COUNT] = {15.0f, -49.0f, 1.0f, 15.0f, -49.0f, 1.0f,
+                                      15.0f, -49.0f, 1.0f, 15.0f, -49.0f, 1.0f};
+  float tq[MOTION_LOG_AXIS_COUNT] = {0};
+  for (unsigned k = 0U; k < 15U; k++)
+  {
+    tick += 10U;
+    tgt[0] = 15.0f + (float)k;
+    act[0] = tgt[0] - 5.0f;
+    tq[0] = 3.20f;
+    MotionLog_Step(&motor_motion_log, tick, 1U, tgt, act, tq);
+  }
+  MotionLog_Freeze(&motor_motion_log);
+
+  /* LZ prints summary for all 12 axes with exact MAE/RMSE/peak error. */
+  clear_output();
+  command("LZ");
+  for (unsigned s = 0U; s < 10U && motor_motion_log_tx.mode != MOTION_LOG_TX_NONE; s++)
+  {
+    drain_tx();
+    service();
+  }
+  drain_tx();
+  assert(motor_motion_log_tx.mode == MOTION_LOG_TX_NONE);
+  assert(strstr(output, "LOG SUMMARY") && strstr(output, "samples=15"));
+  assert(strstr(output, "LOG A(id=1) mae=+5.00 deg | rmse=+5.00 deg"));
+  assert(strstr(output, "LOG f(id=12)") && strstr(output, "LOG END"));
+
+  /* LDAZ dumps single-axis CSV with header + 15 rows + footer. */
+  clear_output();
+  command("LDAZ");
+  for (unsigned s = 0U; s < 20U && motor_motion_log_tx.mode != MOTION_LOG_TX_NONE; s++)
+  {
+    drain_tx();
+    service();
+  }
+  drain_tx();
+  assert(motor_motion_log_tx.mode == MOTION_LOG_TX_NONE);
+  assert(strstr(output, "LOG DUMP") && strstr(output, "axis=A(id=1) samples=15"));
+  assert(strstr(output, "t_ms,target_deg,actual_deg,error_deg,torque_nm"));
+  assert(strstr(output, "0,+15.00,+10.00,+5.00,+3.20"));
+  assert(strstr(output, "LOG DUMP END"));
+
+  /* LDZ dumps all 12 axes CSV; LCZ clears the buffer cleanly. */
+  clear_output();
+  command("LDZ");
+  for (unsigned s = 0U; s < 20U && motor_motion_log_tx.mode != MOTION_LOG_TX_NONE; s++)
+  {
+    drain_tx();
+    service();
+  }
+  drain_tx();
+  assert(motor_motion_log_tx.mode == MOTION_LOG_TX_NONE);
+  assert(strstr(output, "axis=ALL samples=15") && strstr(output, "LOG DUMP END"));
+
+  clear_output();
+  command("LCZ");
+  assert(strstr(output, "OK LOG CLEAR") && motor_motion_log.count == 0U);
+}
+
 int main(void)
 {
   test_parser(); configure(); motor_usb_session = UsbMotor_Session();
@@ -640,6 +710,7 @@ int main(void)
   test_outside_limits_reject_all_axes();
   test_torque_limits_and_latch();
   test_single_motor_velocity();
+  test_motion_log_usb_commands();
   test_drive_zero();
   /* Fill RX while main is busy. OUT NAKs; draining resumes without lost bytes. */
   uint8_t block[64], readback[256]; memset(block, 'x', 64);

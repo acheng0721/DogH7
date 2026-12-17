@@ -35,7 +35,8 @@ class UsbMotorToolTest(unittest.TestCase):
                         position_pd([-30, -90, -90, 60, 0, 90] * 2),
                         position_speed([-30, -90, -90, 60, 0, 90] * 2, [1, 3, 3, 1, 3, 3] * 2),
                         "VA-1B3C3D1E-3F-3a1b-3c3d-1e3f-3Z",
-                        "VA0B0C0D0E0F0a0b0c0d0e0f0Z", "SZ", "QZ"):
+                        "VA0B0C0D0E0F0a0b0c0d0e0f0Z", "SZ", "QZ",
+                        "LZ", "LCZ", "LDZ", "LDAZ", "LDdZ"):
             self.assertEqual(validate(command), command)
         for axis in range(12):
             low, high = POSITION_LIMITS[axis]
