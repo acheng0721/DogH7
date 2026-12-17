@@ -1,3 +1,4 @@
+//用于实现电机归零功能，包括启动归零、更新归零状态、取消归零以及获取归零状态和错误信息等功能。
 #include "motor_homing.h"
 #include "motor_velocity_reference.h"
 #include <math.h>

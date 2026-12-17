@@ -38,10 +38,6 @@ enable_language(C ASM)
 
 # Create an executable object type
 add_executable(${CMAKE_PROJECT_NAME})
-if(DOGH7_MOTOR1_CALIBRATION)
-    target_sources(${CMAKE_PROJECT_NAME} PRIVATE Core/Src/motor_homing.c)
-endif()
-
 
 # Add STM32CubeMX generated sources
 add_subdirectory(cmake/stm32cubemx)
@@ -51,26 +47,62 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined library search paths
 )
 
-# Add sources to executable
+# Common BSP & App entry sources
+target_sources(${CMAKE_PROJECT_NAME} PRIVATE
+    BSP/Src/bsp_system.c
+    BSP/Src/bsp_usb.c
+    App/Src/app_main.c
+)
+
+# Mode-specific layered sources (BSP -> Drivers/Devices -> Middleware -> App)
 if(DOGH7_ECHO_DEMO)
     target_sources(${CMAKE_PROJECT_NAME} PRIVATE
-        Core/Src/usb_echo_demo.c
+        BSP/Src/usb_echo_demo.c
     )
     message(STATUS "USB CDC echo enabled: motor startup and control are bypassed")
 else()
     target_sources(${CMAKE_PROJECT_NAME} PRIVATE
-        Core/Src/usb_motor.c
-        Core/Src/motor_command.c
-        Core/Src/motion_log.c
-        Core/Src/vl53l0x.c
-        Core/Src/wt_imu.c
-        Core/Src/wt_imu_protocol.c
+        # BSP
+        BSP/Src/bsp_fdcan.c
+        BSP/Src/bsp_i2c.c
+        BSP/Src/bsp_uart.c
+        BSP/Src/bsp_flash.c
+        BSP/Src/usb_motor.c
+        # Drivers/Devices
+        Drivers/Devices/Src/motor_motorevo.c
+        Drivers/Devices/Src/motor_motorevo_bsp.c
+        Drivers/Devices/Src/vl53l0x.c
+        Drivers/Devices/Src/tof_vl53l0x.c
+        # Middleware
+        Middleware/Src/log.c
+        Middleware/Src/motor_command.c
+        Middleware/Src/safety_monitor.c
+        Middleware/Src/telemetry_fmt.c
+        # App
+        App/Src/dog_config.c
+        App/Src/dog_fsm.c
+        App/Src/dog_controller.c
+        App/Src/dog_telemetry.c
     )
+    if(DOGH7_MOTOR1_CALIBRATION)
+        target_sources(${CMAKE_PROJECT_NAME} PRIVATE
+            Middleware/Src/motor_homing.c
+        )
+    else()
+        target_sources(${CMAKE_PROJECT_NAME} PRIVATE
+            Drivers/Devices/Src/imu_wt.c
+            Middleware/Src/motion_log.c
+            Middleware/Src/wt_imu_protocol.c
+        )
+    endif()
 endif()
 
-# Add include paths
+# Add layered include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
-    # Add user defined include paths
+    BSP/Inc
+    Drivers/Devices/Inc
+    Middleware/Inc
+    App/Inc
 )
 
 # Add project symbols (macros)

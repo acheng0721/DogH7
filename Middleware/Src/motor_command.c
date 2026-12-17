@@ -1,3 +1,4 @@
+//用于实现电机命令解析功能，包括重置解析器、喂入字节数据以及解析电机命令等功能。
 #include "motor_command.h"
 #include <stddef.h>
 #include <string.h>

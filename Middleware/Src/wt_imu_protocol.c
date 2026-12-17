@@ -1,3 +1,4 @@
+//用于实现WT IMU协议解析功能，包括初始化解析器、重置帧、喂入字节数据以及解析加速度计、陀螺仪和角度数据等功能。
 #include "wt_imu_protocol.h"
 
 #include <string.h>
