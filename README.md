@@ -2,9 +2,9 @@
 
 [![CI](https://github.com/acheng0721/DogH7/actions/workflows/ci.yml/badge.svg)](https://github.com/acheng0721/DogH7/actions/workflows/ci.yml)
 
-DogH7 是基于 **STM32H743ZIT6** 的 12 自由度四足机器人控制固件。上位机通过 USB CDC 下发关节目标，主控每 5 ms 经两路 FDCAN 发送 MIT 控制帧，并回传电机反馈和维特 IMU 数据。无需开发板即可运行宿主机测试和站姿检查。
+DogH7 是运行在 **STM32H743ZIT6** 上的四足机器人下位机固件。主控通过 USB CDC 接收 12 轴关节指令，每 5 ms 经两路 FDCAN 发送 MIT 控制帧，并采集电机反馈、维特 IMU 姿态和 VL53L0X 测距数据。
 
-[编译与烧录](#build) · [电机映射](#axes) · [实机检查](#check) · [键盘与仿真](#omni) · [故障与日志](#logs) · [软件架构](#arch)
+[编译与烧录](#build) · [电机映射](#axes) · [上电检查与协议](#check) · [保护与日志](#logs) · [固件架构](#arch)
 
 > [!WARNING]
 > 12 轴固件上电后会尝试使能电机。首次烧录、换腿或调整方向后，先可靠支撑机身，让四脚悬空，确保可随时切断电机电源。`SZ` 可能保持关节出力，不能代替硬件断电。
@@ -29,11 +29,10 @@ DogH7 是基于 **STM32H743ZIT6** 的 12 自由度四足机器人控制固件。
 产物输出在 `build/<Preset>/` 下，包含 `DogH7.elf`、`DogH7.hex`、`DogH7.bin`、`DogH7.map`。
 
 ### 3. 宿主机单元测试（无需开发板）
-测试覆盖 C 控制逻辑、模拟电机状态机和 Python 上位机工具。第二条命令只计算站姿并校验关节限位。
+测试在 Linux 上运行，通过模拟电机和 USB 设备检查状态机、双路 CAN 帧、关节换算、协议解析和过扭矩保护。
 
 ```bash
 python3 -B tests/run_host_tests.py
-./scripts/run_dog_stand.sh --dry-run
 ```
 
 ### 4. 烧录固件（ST-Link / 无线 DAP-WL-ESP）
@@ -87,23 +86,21 @@ USB 轴名区分大小写。下表括号内依次为 USB 显示编号和方向�
 以上参数适用于 12 轴 Debug / Release 固件。单电机标定模式有独立的方向和限位。更改固件配置后需重新编译、烧录。
 
 <a id="check"></a>
-## 实机检查与 USB 指令
+## 上电检查与 USB 指令
 
-在仓库根目录执行。先用设备名称区分 STM32 和调试器的虚拟串口，再将示例中的端口换成实际设备。运行控制程序前请关闭占用同一串口的终端。
+主控初始化两路 FDCAN，逐轴确认 MIT 模式，再清除故障并使能电机。所有轴初始化成功后进入 `IDLE`。如果初始化失败，固件会重启总线并重试。
+
+1. 可靠支撑机身，核对供电、CAN 接线、节点 ID 和关节零位。
+2. 通过 USB CDC 发送 ASCII 指令 `QZ`，检查 12 轴状态和 IMU 数据。Linux 下可用仓库中的串口工具执行这一步。
+3. 确认各轴反馈未超时、`enabled=ON`、`faults=NONE`，且反馈角度与机械姿态一致，再进行运动测试。
 
 ```bash
 ls -l /dev/serial/by-id/
-PORT=/dev/ttyACM0
+PORT=/dev/ttyACM0  # 替换为 STM32 虚拟串口，注意与调试器串口区分
 python3 -B tools/usb_motor.py --device "$PORT" --command QZ
 ```
 
-确认 12 轴均有新鲜反馈、`enabled=ON`、`faults=NONE`，且角度与机械姿态一致。完成架空检查后，可单独运行以下站立测试。该命令会驱动电机，保持 3 秒后退出。
-
-```bash
-./scripts/run_dog_stand.sh --device "$PORT" --hold-s 3
-```
-
-仓库自带的 [站立工具](tools/usb_dog_stand.py) 默认在上位机按膝关节 6 N·m、其余关节 18 N·m 检查，可能先于固件触发。下表中的省略号代表省略的轴字段，不能原样发送。
+12 轴帧按 `ABCDEFabcdef` 排列，每条指令以 `Z` 结束。角度单位为度，速度单位为 rad/s。下表中的省略号代表省略的轴字段，不能原样发送。
 
 | USB 指令 | 说明 |
 | :--- | :--- |
@@ -115,46 +112,8 @@ python3 -B tools/usb_motor.py --device "$PORT" --command QZ
 | `ZEROA` ～ `ZEROf` | 静止 250 ms 后将对应电机当前位置写入驱动器 Flash 零位 |
 | `LZ` / `LD<轴>Z` / `LDZ` / `LCZ` | 分别为会话统计 / 单轴波形 / 全轴波形 / 清空缓存 |
 
-<a id="omni"></a>
-## 可选上位机 · 键盘控制与 MuJoCo
-
-以下命令依赖单独安装的 **DogH7_6** 上位机，脚本和机器人模型未随本仓库发布。示例假设它位于 `~/DogH7_6`。仿真还需安装 MuJoCo、NumPy，并准备好 URDF 及其引用的网格文件。
-
-| 站高 | 抬脚高度 | 周期 | 支撑相占比 | 指令频率 | 前进速度 |
-|---|---|---|---|---|---|
-| 250 mm | 42 mm | 0.84 s | 0.54 | 100 Hz | 0.17 m/s |
-
-这些是键盘控制的规划值。MuJoCo 脚本另有独立的增益和扭矩限制，比较实机数据前应先核对配置。实际离地高度会随负载、姿态和地面接触变化。仿真不能验证实机接线、驱动器零位或 IMU 安装方向。
-
-```bash
-cd ~/DogH7_6
-# 将下方 /path/to/robot.urdf 替换为本机模型路径
-./scripts/run_dog_omni.sh --interactive --dry-run
-./scripts/run_mujoco_sim.sh --headless --urdf /path/to/robot.urdf \
-  --vx 0.17 --duration 6 --stand-height 0.250 --step-height 0.042 \
-  --trot-period 0.84 --duty-factor 0.54
-```
-
-确认串口和轴方向后，在同一终端启动键盘控制。程序会先进入站姿。若出现非预期旋转或单轴持续受力，停止测试并检查反馈。
-
-```bash
-./scripts/run_dog_omni.sh --device "${PORT:?请先设置 STM32 串口 PORT}" --interactive \
-  --stand-height 0.250 --step-height 0.042 --trot-period 0.84 --duty-factor 0.54
-```
-
-| 按键 | 动作 |
-|---|---|
-| `W / S` | 前进 / 后退 |
-| `A / D` | 左移 / 右移 |
-| `Q / E` | 左转 / 右转 |
-| `T` | 切换原地踏步 |
-| 空格 / `X` | 收步回站姿 |
-| `Esc` / `Ctrl+C` | 正常控制时发送 `SZ` 并退出 |
-
-移动按键松开后仍会保持指令。需要停步时按空格。
-
 <a id="logs"></a>
-## 故障排查与日志导出
+## 故障保护与板载日志
 
 | 现象 | 含义与检查顺序 |
 |---|---|
@@ -163,9 +122,16 @@ cd ~/DogH7_6
 | `ERR TORQUE A` | 大写 A 指左前膝。先让机身落稳，检查卡滞、关节零位和受力，保留日志。缓降期间不要立即发送 `SZ`。 |
 | 直行时偏航 | 核对四腿方向和左右落脚差异，再对照 IMU 的 yaw、Z 轴角速度与实际旋转方向。板载关节日志不包含历史 IMU 数据。 |
 
-固件按电机侧扭矩绝对值判断过载。普通保护采用 60 ms 去抖，快速保护采用 1.6 倍阈值和 15 ms 去抖。四个膝关节的对应阈值为 **11.5 / 18.4 N·m**。触发后控制器逐步降低刚度，进入阻尼缓降，随后锁存。阈值用于保护判断，不代表电机可持续输出的额定扭矩。
+固件按电机侧扭矩绝对值判断过载。普通保护采用 60 ms 去抖，快速保护采用 1.6 倍阈值和 15 ms 去抖。四个膝关节的对应阈值为 **11.5 / 18.4 N·m**。触发后，控制器按下表降低刚度并进入阻尼缓降。缓降满 1 秒后，若连续静止 350 ms，或缓降总时长达到 3 秒，控制器进入 `ESTOP`。
 
-板端以 100 Hz 记录最近 500 帧，约 5 秒。会话统计可覆盖更长时间。下一次动作可能替换上一段记录，建议在复位或继续测试前导出。在 **DogH7 仓库根目录** 执行以下命令，沿用实机检查时设置的 `PORT`。
+| 保护类型 | 触发轴退刚度时间 | 其余轴退刚度时间 |
+|---|---:|---:|
+| 普通过载 | 180 ms | 800 ms |
+| 快速过载 | 100 ms | 300 ms |
+
+阈值用于保护判断，不代表电机可持续输出的额定扭矩。
+
+板端以 100 Hz 记录最近 500 帧，约 5 秒。会话统计可覆盖更长时间。下一次动作可能替换上一段记录，建议在复位或继续测试前导出。在仓库根目录执行以下命令，沿用上电检查时设置的 `PORT`。
 
 ```bash
 LOG_DIR="build/logs/$(date +%Y%m%d-%H%M%S)"
@@ -178,7 +144,7 @@ python3 -B tools/usb_motor.py --device "$PORT" --command LDAZ --out "$LOG_DIR/kn
 `LDZ` 导出全部关节的目标角和反馈角。`LDAZ` 额外包含 A 轴误差及电机侧扭矩。读取 CSV 时先检查首行会话编号，第二行是列名。只有确认无需保留数据时才使用 `LCZ`。
 
 <a id="arch"></a>
-## 软件架构
+## 固件架构
 
 代码按职责分为四层，依赖方向为 `App → Middleware → Drivers → BSP`，上层严禁直接包含 `stm32h7xx_hal.h` 或调用 `HAL_*`：
 
@@ -212,12 +178,12 @@ DogH7/
 │   └── Inc/ & Src/           # bsp_fdcan / bsp_uart / bsp_i2c / bsp_flash / bsp_usb / bsp_system
 ├── Core/                     # STM32CubeMX 外设初始化（初始化与主循环入口）
 ├── tests/                    # 宿主机 C（ASan+UBSan）与 Python 全量单元测试
-├── tools/                    # 上位机调试、站立、步态与 RViz 可视化脚本
+├── tools/                    # USB 协议调试与板载日志导出工具
 ├── scripts/                  # Linux 工具链安装、编译、ST-Link / DAP 烧录脚本
 └── docs/                     # 通信协议、标定说明与历史链路压测归档（docs/measurements/）
 ```
 
-### 设备状态机（`App/Src/dog_fsm.c`）
+### 设备状态机
 
 ```mermaid
 stateDiagram-v2
@@ -241,7 +207,6 @@ stateDiagram-v2
 
 - [USB 电机控制协议](docs/USB_MOTOR_CONTROL.md)
 - [USB FS CDC 配置与实测](docs/USB_FS_CDC.md)
-- [单腿步态说明](docs/SINGLE_LEG_GAIT.md)
 - [1 号电机扭矩测试与自动寻零](docs/MOTOR1_HOMING.md)
 - [历史串口 / UDP 压测记录](docs/LINK_BENCHMARK_2026-11-09.md)（原始数据归档在 `docs/measurements/`）
 
