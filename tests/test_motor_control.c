@@ -142,10 +142,10 @@ static void test_twelve_motor_dual_can(void)
 
   /* Over-torque smooth soft-landing protection: 60 ms debounce, zero-bang S-curve Kp fade -> strong Kd_damp -> ESTOP neutral. */
   for (unsigned i = 0; i < MOTOR_COUNT; i++) {
-    float expected_limit = (i % 3U == 0U) ? 8.0f : ((i % 3U == 1U) ? 28.0f : 18.0f);
+    float expected_limit = (i % 3U == 0U) ? 11.5f : ((i % 3U == 1U) ? 28.0f : 18.0f);
     assert(s_ctrl.axes[i].cfg.torque_limit_nm == expected_limit);
     if (i % 3U == 0U) {
-      assert(fabsf(s_ctrl.axes[i].cfg.mit_kp - 18.0f) < 1e-4f);
+      assert(fabsf(s_ctrl.axes[i].cfg.mit_kp - 19.5f) < 1e-4f);
       assert(fabsf(s_ctrl.axes[i].cfg.mit_kd - 0.55f) < 1e-4f);
       assert(fabsf(s_ctrl.axes[i].cfg.damp_kd - 1.60f) < 1e-4f);
     } else if (i % 3U == 1U) {
@@ -291,7 +291,7 @@ static void test_twelve_motor_dual_can(void)
     s_ctrl.axes[j].torque_trip_overloaded = 0U;
     s_ctrl.axes[j].control_output_suspended = 0U;
   }
-  s_ctrl.axes[0].feedback_torque_nm = 13.0f;
+  s_ctrl.axes[0].feedback_torque_nm = 18.6f;
   uint32_t ht = s_tick;
   for (unsigned step = 0; step < 2U; step++) {
     ht += 5U;
@@ -409,18 +409,18 @@ int main(void)
     s_ctrl.axes[i].velocity_command_rad_s = 0.3f;
     DogController_RunMotorControl(&s_ctrl, &s_ctrl.axes[i], s_tick, 0.005f, frames[i]);
   }
-  assert(fabsf(native_velocity(frames[0]) - 0.9f) < 0.005f);
-  assert(fabsf(native_velocity(frames[1]) + 0.3f) < 0.005f);
-  assert(fabsf(native_velocity(frames[2]) - 0.3f) < 0.005f);
-  assert(fabsf(native_velocity(frames[3]) + 0.9f) < 0.005f);
-  assert(fabsf(native_velocity(frames[4]) - 0.3f) < 0.005f);
-  assert(fabsf(native_velocity(frames[5]) + 0.3f) < 0.005f);
-  assert(fabsf(native_velocity(frames[6]) - 0.9f) < 0.005f);
-  assert(fabsf(native_velocity(frames[7]) + 0.3f) < 0.005f);
-  assert(fabsf(native_velocity(frames[8]) + 0.3f) < 0.005f);
-  assert(fabsf(native_velocity(frames[9]) + 0.9f) < 0.005f);
-  assert(fabsf(native_velocity(frames[10]) - 0.3f) < 0.005f);
-  assert(fabsf(native_velocity(frames[11]) - 0.3f) < 0.005f);
+  assert(fabsf(native_velocity(frames[0]) + 0.9f) < 0.005f);
+  assert(fabsf(native_velocity(frames[1]) - 0.3f) < 0.005f);
+  assert(fabsf(native_velocity(frames[2]) + 0.3f) < 0.005f);
+  assert(fabsf(native_velocity(frames[3]) - 0.9f) < 0.005f);
+  assert(fabsf(native_velocity(frames[4]) + 0.3f) < 0.005f);
+  assert(fabsf(native_velocity(frames[5]) - 0.3f) < 0.005f);
+  assert(fabsf(native_velocity(frames[6]) + 0.9f) < 0.005f);
+  assert(fabsf(native_velocity(frames[7]) - 0.3f) < 0.005f);
+  assert(fabsf(native_velocity(frames[8]) - 0.3f) < 0.005f);
+  assert(fabsf(native_velocity(frames[9]) - 0.9f) < 0.005f);
+  assert(fabsf(native_velocity(frames[10]) + 0.3f) < 0.005f);
+  assert(fabsf(native_velocity(frames[11]) + 0.3f) < 0.005f);
 
   const float sample_deg[12] = {30, -30, 20, 30, -30, 20, 30, -30, 20, 30, -30, 20};
   for (unsigned i = 0; i < MOTOR_COUNT; i++) {
@@ -434,18 +434,18 @@ int main(void)
     for (unsigned i = 0; i < MOTOR_COUNT; i++)
       DogController_RunMotorControl(&s_ctrl, &s_ctrl.axes[i], s_tick, 0.005f, frames[i]);
   }
-  assert(fabsf(native_position(frames[0]) * MOTOR_RAD_TO_DEG + 90.0f) < 0.03f);
-  assert(fabsf(native_position(frames[1]) * MOTOR_RAD_TO_DEG - 30.0f) < 0.03f);
-  assert(fabsf(native_position(frames[2]) * MOTOR_RAD_TO_DEG - 20.0f) < 0.03f);
-  assert(fabsf(native_position(frames[3]) * MOTOR_RAD_TO_DEG - 90.0f) < 0.03f);
-  assert(fabsf(native_position(frames[4]) * MOTOR_RAD_TO_DEG + 30.0f) < 0.03f);
-  assert(fabsf(native_position(frames[5]) * MOTOR_RAD_TO_DEG + 20.0f) < 0.03f);
-  assert(fabsf(native_position(frames[6]) * MOTOR_RAD_TO_DEG + 90.0f) < 0.03f);
-  assert(fabsf(native_position(frames[7]) * MOTOR_RAD_TO_DEG - 30.0f) < 0.03f);
-  assert(fabsf(native_position(frames[8]) * MOTOR_RAD_TO_DEG + 20.0f) < 0.03f);
-  assert(fabsf(native_position(frames[9]) * MOTOR_RAD_TO_DEG - 90.0f) < 0.03f);
-  assert(fabsf(native_position(frames[10]) * MOTOR_RAD_TO_DEG + 30.0f) < 0.03f);
-  assert(fabsf(native_position(frames[11]) * MOTOR_RAD_TO_DEG - 20.0f) < 0.03f);
+  assert(fabsf(native_position(frames[0]) * MOTOR_RAD_TO_DEG - 90.0f) < 0.03f);
+  assert(fabsf(native_position(frames[1]) * MOTOR_RAD_TO_DEG + 30.0f) < 0.03f);
+  assert(fabsf(native_position(frames[2]) * MOTOR_RAD_TO_DEG + 20.0f) < 0.03f);
+  assert(fabsf(native_position(frames[3]) * MOTOR_RAD_TO_DEG + 90.0f) < 0.03f);
+  assert(fabsf(native_position(frames[4]) * MOTOR_RAD_TO_DEG - 30.0f) < 0.03f);
+  assert(fabsf(native_position(frames[5]) * MOTOR_RAD_TO_DEG - 20.0f) < 0.03f);
+  assert(fabsf(native_position(frames[6]) * MOTOR_RAD_TO_DEG - 90.0f) < 0.03f);
+  assert(fabsf(native_position(frames[7]) * MOTOR_RAD_TO_DEG + 30.0f) < 0.03f);
+  assert(fabsf(native_position(frames[8]) * MOTOR_RAD_TO_DEG - 20.0f) < 0.03f);
+  assert(fabsf(native_position(frames[9]) * MOTOR_RAD_TO_DEG + 90.0f) < 0.03f);
+  assert(fabsf(native_position(frames[10]) * MOTOR_RAD_TO_DEG - 30.0f) < 0.03f);
+  assert(fabsf(native_position(frames[11]) * MOTOR_RAD_TO_DEG + 20.0f) < 0.03f);
 
   const char *expected_labels = MOTOR_COMMAND_AXIS_LABELS;
   for (unsigned i = 0; i < MOTOR_COUNT; i++) {

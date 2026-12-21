@@ -358,7 +358,7 @@ static void test_report(void)
   DogController_ProcessFeedbackFrame(&s_ctrl, &extreme, tick);
   clear_output();
   command("QZ");
-  assert(strstr(output, "f(id=12) angle=+716.20 deg"));
+  assert(strstr(output, "f(id=12) angle=-716.20 deg"));
   tick += MOTOR_FEEDBACK_FRESH_MS + 1U;
   clear_output();
   command("QZ");
@@ -581,7 +581,7 @@ static void test_outside_limits_reject_all_axes(void)
 static void test_torque_limits_and_latch(void)
 {
   for (unsigned i = 0; i < MOTOR_COUNT; i++) {
-    float limit = (i % 3U == 0U) ? 8.0f : ((i % 3U == 1U) ? 28.0f : 18.0f);
+    float limit = (i % 3U == 0U) ? 11.5f : ((i % 3U == 1U) ? 28.0f : 18.0f);
     assert(s_ctrl.axes[i].cfg.torque_limit_nm == limit);
     fresh_zero();
     s_ctrl.axes[i].feedback_torque_nm = limit - 0.1f;

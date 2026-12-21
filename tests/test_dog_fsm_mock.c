@@ -159,7 +159,7 @@ int main(void)
   float cmd_pos = 0.0f;
   MotorMock_DecodeLastMitSlot(&mock, &ctrl.axes[0].cfg, 0.0f, &cmd_pos, NULL, &kp_out, &kd_out, NULL);
   assert(fabsf(cmd_pos * MOTOR_RAD_TO_DEG - 20.0f) < 0.2f);
-  assert(fabsf(kp_out - 18.0f) < 0.2f);
+  assert(fabsf(kp_out - 19.5f) < 0.2f);
   assert(fabsf(kd_out - 0.55f) < 0.05f);
 
   /* Update simulated pose to standing angle, then send SZ -> STANDING (holds position). */
@@ -172,7 +172,7 @@ int main(void)
   DogController_StepMainLoop(&ctrl);
   assert(ctrl.fsm.state == DOG_STATE_STANDING);
   MotorMock_DecodeLastMitSlot(&mock, &ctrl.axes[0].cfg, 0.0f, NULL, NULL, &kp_out, &kd_out, NULL);
-  assert(fabsf(kp_out - 18.0f) < 0.2f); /* Still actively holding stance in STANDING. */
+  assert(fabsf(kp_out - 19.5f) < 0.2f); /* Still actively holding stance in STANDING. */
 
   /* 3. Position out-of-limits during RUNNING suspends axis, reports ERR POS_LIMIT, and transitions to STANDING. */
   comm_clear_tx(&mc);
@@ -202,7 +202,7 @@ int main(void)
   assert(ctrl.axes[3].control_output_suspended == 0U);
 
   /* 4. Over-torque soft protection: brief 30 ms spike ignored, sustained 60 ms triggers FAULT_DAMPING. */
-  torque[0] = 9.5f; /* Knee A limit is 8.0 Nm */
+  torque[0] = 12.5f; /* Knee A limit is 11.5 Nm */
   for (unsigned step = 0U; step < 6U; step++) {
     s_now_ms += 5U;
     push_all_axes_feedback(&mock, &ctrl, pos_deg, vel_rad, torque);
@@ -217,7 +217,7 @@ int main(void)
   assert(ctrl.fsm.state == DOG_STATE_RUNNING && ctrl.axes[0].torque_over_ms == 0U);
 
   /* Sustained 60 ms (12 * 5 ms) overload trips into FAULT_DAMPING. */
-  torque[0] = 9.5f;
+  torque[0] = 12.5f;
   for (uint8_t i = 0U; i < MOTOR_COUNT; i++) vel_rad[i] = 0.4f;
   comm_clear_tx(&mc);
   for (unsigned step = 0U; step < 12U; step++) {
@@ -294,7 +294,7 @@ int main(void)
   assert(strstr(mc.tx_buf, "ERR ") == NULL);
 
   /* 7. Hard 1.6x overload trips in 15 ms and reaches ESTOP at max 3000 ms timeout even if moving. */
-  torque[6] = 14.0f; /* Rear knee a > 8.0 * 1.6 = 12.8 Nm */
+  torque[6] = 19.0f; /* Rear knee a > 11.5 * 1.6 = 18.4 Nm */
   for (uint8_t i = 0U; i < MOTOR_COUNT; i++) vel_rad[i] = 0.5f;
   for (unsigned step = 0U; step < 3U; step++) {
     s_now_ms += 5U;

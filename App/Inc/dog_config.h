@@ -70,9 +70,14 @@ extern "C" {
 #define MOTOR2_GEAR_RATIO           (1.0f)
 #define MOTOR3_GEAR_RATIO           (1.0f)
 
+#if DOGH7_MOTOR1_CALIBRATION
+/* Single-motor bench calibration uses the native shaft direction. */
 #define MOTOR1_DIRECTION            ( 1.0f)
-#define MOTOR2_DIRECTION            (-1.0f)
-#define MOTOR3_DIRECTION            ( 1.0f)
+#else
+#define MOTOR1_DIRECTION            (-1.0f)
+#endif
+#define MOTOR2_DIRECTION            ( 1.0f)
+#define MOTOR3_DIRECTION            (-1.0f)
 #define MOTOR_NATIVE_CW_SIGN        ( 1.0f)
 
 /* Motor CAN mapping ranges */
@@ -187,7 +192,7 @@ extern "C" {
 #else   /* 电机参数 */
 #define MOTOR_OUT_MIT_KP             (90.0f)
 #define MOTOR_OUT_MIT_KD             ( 4.0f)
-#define MOTOR1_MIT_KP                (18.0f)
+#define MOTOR1_MIT_KP                (19.5f)
 #define MOTOR1_MIT_KD                ( 0.55f)
 #define MOTOR2_MIT_KP                (MOTOR_OUT_MIT_KP / MOTOR2_GEAR_RATIO)     // 90.0f
 #define MOTOR2_MIT_KD                (MOTOR_OUT_MIT_KD / MOTOR2_GEAR_RATIO)     // 4.0f
@@ -198,7 +203,7 @@ extern "C" {
 
 /* Over-torque protection thresholds & S-curve fade parameters */
 /* 扭矩保护参数 */
-#define MOTOR1_TORQUE_LIMIT_NM         ( 8.0f)
+#define MOTOR1_TORQUE_LIMIT_NM         (11.5f)
 #define MOTOR2_TORQUE_LIMIT_NM         (28.0f)
 #define MOTOR3_TORQUE_LIMIT_NM         (18.0f)
 #define MOTOR4_TORQUE_LIMIT_NM         MOTOR1_TORQUE_LIMIT_NM
