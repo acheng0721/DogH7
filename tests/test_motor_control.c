@@ -342,8 +342,8 @@ static void inject_feedback(unsigned index, float degrees, float velocity)
 
 static void test_axis_limit_control(void)
 {
-  const float lower[12] = {-30, -90, -90, -30, -90, -90, -30, -90, -90, -30, -90, -90};
-  const float upper[12] = {60, 0, 90, 60, 0, 90, 60, 0, 90, 60, 0, 90};
+  const float lower[12] = {-25, -90, -90, -25, -90, -90, -25, -90, -90, -25, -90, -90};
+  const float upper[12] = {65, 0, 90, 65, 0, 90, 65, 0, 90, 65, 0, 90};
   for (unsigned i = 0; i < MOTOR_COUNT; i++) {
     assert(s_ctrl.axes[i].cfg.position_min_deg == lower[i]);
     assert(s_ctrl.axes[i].cfg.position_max_deg == upper[i]);
@@ -409,18 +409,13 @@ int main(void)
     s_ctrl.axes[i].velocity_command_rad_s = 0.3f;
     DogController_RunMotorControl(&s_ctrl, &s_ctrl.axes[i], s_tick, 0.005f, frames[i]);
   }
-  assert(fabsf(native_velocity(frames[0]) + 0.9f) < 0.005f);
-  assert(fabsf(native_velocity(frames[1]) - 0.3f) < 0.005f);
-  assert(fabsf(native_velocity(frames[2]) + 0.3f) < 0.005f);
-  assert(fabsf(native_velocity(frames[3]) - 0.9f) < 0.005f);
-  assert(fabsf(native_velocity(frames[4]) + 0.3f) < 0.005f);
-  assert(fabsf(native_velocity(frames[5]) - 0.3f) < 0.005f);
-  assert(fabsf(native_velocity(frames[6]) + 0.9f) < 0.005f);
-  assert(fabsf(native_velocity(frames[7]) - 0.3f) < 0.005f);
-  assert(fabsf(native_velocity(frames[8]) - 0.3f) < 0.005f);
-  assert(fabsf(native_velocity(frames[9]) - 0.9f) < 0.005f);
-  assert(fabsf(native_velocity(frames[10]) + 0.3f) < 0.005f);
-  assert(fabsf(native_velocity(frames[11]) + 0.3f) < 0.005f);
+  /* Independent motor-side expectations in ABC DEF abc def order. */
+  const float expected_vel[MOTOR_COUNT] = {
+     0.9f, -0.3f,  0.3f,  -0.9f, 0.3f, -0.3f,
+     0.9f, -0.3f, -0.3f,  -0.9f, 0.3f,  0.3f
+  };
+  for (unsigned i = 0; i < MOTOR_COUNT; i++)
+    assert(fabsf(native_velocity(frames[i]) - expected_vel[i]) < 0.005f);
 
   const float sample_deg[12] = {30, -30, 20, 30, -30, 20, 30, -30, 20, 30, -30, 20};
   for (unsigned i = 0; i < MOTOR_COUNT; i++) {
@@ -434,18 +429,12 @@ int main(void)
     for (unsigned i = 0; i < MOTOR_COUNT; i++)
       DogController_RunMotorControl(&s_ctrl, &s_ctrl.axes[i], s_tick, 0.005f, frames[i]);
   }
-  assert(fabsf(native_position(frames[0]) * MOTOR_RAD_TO_DEG - 90.0f) < 0.03f);
-  assert(fabsf(native_position(frames[1]) * MOTOR_RAD_TO_DEG + 30.0f) < 0.03f);
-  assert(fabsf(native_position(frames[2]) * MOTOR_RAD_TO_DEG + 20.0f) < 0.03f);
-  assert(fabsf(native_position(frames[3]) * MOTOR_RAD_TO_DEG + 90.0f) < 0.03f);
-  assert(fabsf(native_position(frames[4]) * MOTOR_RAD_TO_DEG - 30.0f) < 0.03f);
-  assert(fabsf(native_position(frames[5]) * MOTOR_RAD_TO_DEG - 20.0f) < 0.03f);
-  assert(fabsf(native_position(frames[6]) * MOTOR_RAD_TO_DEG - 90.0f) < 0.03f);
-  assert(fabsf(native_position(frames[7]) * MOTOR_RAD_TO_DEG + 30.0f) < 0.03f);
-  assert(fabsf(native_position(frames[8]) * MOTOR_RAD_TO_DEG - 20.0f) < 0.03f);
-  assert(fabsf(native_position(frames[9]) * MOTOR_RAD_TO_DEG + 90.0f) < 0.03f);
-  assert(fabsf(native_position(frames[10]) * MOTOR_RAD_TO_DEG - 30.0f) < 0.03f);
-  assert(fabsf(native_position(frames[11]) * MOTOR_RAD_TO_DEG + 20.0f) < 0.03f);
+  const float expected_motor_deg[MOTOR_COUNT] = {
+    -105, 30,  20,  105, -30, -20,
+    -105, 30, -20,  105, -30,  20
+  };
+  for (unsigned i = 0; i < MOTOR_COUNT; i++)
+    assert(fabsf(native_position(frames[i]) * MOTOR_RAD_TO_DEG - expected_motor_deg[i]) < 0.03f);
 
   const char *expected_labels = MOTOR_COMMAND_AXIS_LABELS;
   for (unsigned i = 0; i < MOTOR_COUNT; i++) {
@@ -454,8 +443,9 @@ int main(void)
     assert(m->cfg.display_id == i + 1U);
     assert(m->cfg.bus == (i < 6U ? MOTOR_CAN_BUS_1 : MOTOR_CAN_BUS_2));
     assert(m->cfg.id == (i % 6U) + 1U);
-    inject_feedback(i, (sample_deg[i] - m->cfg.drive_zero_angle_deg) * m->cfg.gear_ratio * m->cfg.direction,
-                    0.3f * m->cfg.gear_ratio * m->cfg.direction);
+    inject_feedback(i, expected_motor_deg[i], expected_vel[i]);
+    assert(fabsf(m->feedback_position_rad * MOTOR_RAD_TO_DEG - sample_deg[i]) < 0.03f);
+    assert(fabsf(m->feedback_velocity_rad_s - 0.3f) < 0.005f);
     assert(DogController_FindAxisIndex(&s_ctrl, m->cfg.bus, m->cfg.id) == (int)i);
     if (i >= 6U) {
       const MotorAxisState *front = &s_ctrl.axes[i - 6U];

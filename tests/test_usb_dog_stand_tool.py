@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from leg_kinematics import format_twelve_axis_position_command
 from usb_dog_stand import (
+    build_arg_parser,
     compute_four_leg_angles,
     cosine_smoothstep,
     parse_direct_leg_triplet,
@@ -31,12 +32,35 @@ POS_CMD_RE = re.compile(
 
 
 class DogStandKinematicsTest(unittest.TestCase):
+    def test_boot_feedback_must_recover_before_first_motion(self):
+        from unittest.mock import Mock, patch
+        import usb_dog_stand as stand
+
+        link, reader = Mock(), Mock()
+        reader.latest = {}
+        def sample(knee):
+            for i, ax in enumerate(AXES):
+                reader.latest[ax] = stand.AxisFeedback(ax, i + 1, 5000, True,
+                                                       (knee, -34.0, 1.0)[i % 3])
+
+        with patch.object(stand, "drain_stale_usb_input"), patch.object(stand, "write_all") as send:
+            reader.poll.side_effect = lambda timeout: sample(121.17)
+            with self.assertRaisesRegex(RuntimeError, "上电反馈越界.*A=.*d="):
+                stand.query_initial_state(link, reader, timeout_s=0.02)
+            send.assert_called_once_with(link.fd, b"QZ")
+            readings = iter([121.17, -15.50])
+            reader.poll.side_effect = lambda timeout: sample(next(readings))
+            state = stand.query_initial_state(link, reader)
+            self.assertEqual(state["A"].angle_deg, -15.5)
+
     def test_default_four_leg_stand_angles_and_command_format(self):
-        angles = compute_four_leg_angles(stand_z_m=-0.250)
+        args = build_arg_parser().parse_args([])
+        self.assertEqual(args.stand_z_mm, -285.0)
+        angles = compute_four_leg_angles(stand_z_m=args.stand_z_mm / 1000)
         self.assertEqual(len(angles), 12)
         for leg_offset in (0, 3, 6, 9):
-            self.assertAlmostEqual(angles[leg_offset], 10.26, places=2)
-            self.assertAlmostEqual(angles[leg_offset + 1], -42.75, places=2)
+            self.assertAlmostEqual(angles[leg_offset], -7.65, places=2)
+            self.assertAlmostEqual(angles[leg_offset + 1], -34.24, places=2)
             self.assertAlmostEqual(angles[leg_offset + 2], 0.0, places=4)
         cmd = format_twelve_axis_position_command(angles)
         self.assertEqual(validate(cmd, single_axis=False), cmd)
@@ -61,7 +85,7 @@ class DogStandKinematicsTest(unittest.TestCase):
         angles = parse_direct_leg_triplet("15.0, -40.5, -3.0")
         self.assertEqual(angles, (15.0, -40.5, -3.0) * 4)
 
-        for bad in ("15,-40", "15,-40,0,1", "60,-40,0", "-29,-40,0", "15,5,0", "15,-40,89", "nan,-40,0"):
+        for bad in ("15,-40", "15,-40,0,1", "65,-40,0", "-24,-40,0", "15,5,0", "15,-40,89", "nan,-40,0"):
             with self.assertRaises(ValueError):
                 parse_direct_leg_triplet(bad)
 
@@ -157,7 +181,7 @@ class UsbDogStandToolTest(unittest.TestCase):
                                 parsed_cmds.append(vals)
                                 current_angles = vals
                                 os.write(master, self._format_fb_block(current_angles, mcu_ms=mcu_ms))
-                                if reached_time is None and abs(vals[0] - 10.26) < 0.05:
+                                if reached_time is None and abs(vals[0] + 7.65) < 0.05:
                                     reached_time = time.monotonic()
                     if reached_time is not None and not sent_sigint and (time.monotonic() - reached_time) > 0.12:
                         process.send_signal(signal.SIGINT)
@@ -189,8 +213,8 @@ class UsbDogStandToolTest(unittest.TestCase):
 
             # Final command reaches target standing angles across all 4 legs
             for leg_offset in (0, 3, 6, 9):
-                self.assertAlmostEqual(parsed_cmds[-1][leg_offset], 10.26, places=1)
-                self.assertAlmostEqual(parsed_cmds[-1][leg_offset + 1], -42.75, places=1)
+                self.assertAlmostEqual(parsed_cmds[-1][leg_offset], -7.65, places=1)
+                self.assertAlmostEqual(parsed_cmds[-1][leg_offset + 1], -34.24, places=1)
                 self.assertAlmostEqual(parsed_cmds[-1][leg_offset + 2], 0.0, places=1)
 
             # Verify CSV log contains both CMD and FB rows for 12 axes
@@ -263,7 +287,7 @@ class UsbDogStandToolTest(unittest.TestCase):
 
         max_knee = max(vals[0] for vals in parsed_cmds)
         self.assertGreater(max_knee, 28.0)
-        self.assertAlmostEqual(parsed_cmds[-1][0], 10.26, places=1)
+        self.assertAlmostEqual(parsed_cmds[-1][0], -7.65, places=1)
         self.assertTrue(captured.endswith(b"\nSZ"))
 
     def test_pty_drains_stale_err_format_before_qz(self):
@@ -458,8 +482,8 @@ class UsbDogStandToolTest(unittest.TestCase):
                 self.assertAlmostEqual(vals[idx], init_angles[idx], places=1)
         # Right legs FR(3..5) and RR(9..11) must reach standing angles
         for leg_offset in (3, 9):
-            self.assertAlmostEqual(parsed_cmds[-1][leg_offset], 10.26, places=1)
-            self.assertAlmostEqual(parsed_cmds[-1][leg_offset + 1], -42.75, places=1)
+            self.assertAlmostEqual(parsed_cmds[-1][leg_offset], -7.65, places=1)
+            self.assertAlmostEqual(parsed_cmds[-1][leg_offset + 1], -34.24, places=1)
             self.assertAlmostEqual(parsed_cmds[-1][leg_offset + 2], 0.0, places=1)
 
 

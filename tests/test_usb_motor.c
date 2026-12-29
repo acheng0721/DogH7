@@ -73,6 +73,49 @@ static void advance_control(uint32_t milliseconds)
 static const char AXIS_LABELS[] = MOTOR_COMMAND_AXIS_LABELS;
 static void clear_output(void) { output_length = 0; output[0] = 0; }
 
+static void inject_joint_speeds(float sign, float delta)
+{
+  const float joint_limit = 3.0f; /* Knee 9 / 3, thigh and hip 3 / 1. */
+  for (unsigned i = 0; i < MOTOR_COUNT; i++) {
+    MotorAxisState *axis = &s_ctrl.axes[i];
+    assert(MotorMock_PushAxisFeedback(&s_mock, &axis->cfg, axis->position_zero_rad,
+                                     0.0f, sign * (joint_limit + delta), 0.0f, 25, 1U));
+  }
+  DogController_DrainFeedback(&s_ctrl);
+}
+
+static void check_speed_warnings(int expected)
+{
+  clear_output();
+  DogTelemetry_ReportFeedback(&s_ctrl, tick);
+  drain_tx();
+  assert(!strstr(output, "ERR ") && strstr(output, "f(id=12)"));
+  for (unsigned i = 0; i < MOTOR_COUNT; i++) {
+    char label[] = "WARN SPEED A ";
+    label[11] = AXIS_LABELS[i];
+    assert((strstr(output, label) != NULL) == expected);
+  }
+}
+
+static void test_speed_warnings(void)
+{
+  service();
+  assert(s_ctrl.comm_connected);
+  int state = s_ctrl.fsm.state;
+  inject_joint_speeds(1.0f, -0.01f);
+  check_speed_warnings(0);
+  inject_joint_speeds(1.0f, 0.01f);
+  check_speed_warnings(1);
+  inject_joint_speeds(1.0f, 0.02f);
+  check_speed_warnings(0);
+  inject_joint_speeds(0.0f, 0.0f);
+  inject_joint_speeds(-1.0f, 0.01f);
+  inject_joint_speeds(0.0f, 0.0f); /* Spike between two USB reports. */
+  check_speed_warnings(1);
+  check_speed_warnings(0);
+  assert((int)s_ctrl.fsm.state == state);
+}
+
 static void make_position(char text[MOTOR_COMMAND_FRAME_CAPACITY], const float angles[])
 {
   size_t used = 0;
@@ -189,13 +232,18 @@ static void test_drive_zero(void)
     service();
     assert(!s_ctrl.axes[axis].feedback_seen);
     near(s_ctrl.axes[axis].position_zero_rad, 0.0f);
-    near(s_ctrl.axes[axis].command_position_rad,
-         s_ctrl.axes[axis].cfg.drive_zero_angle_deg * MOTOR_DEG_TO_RAD);
+    const float zero_deg = (axis % 3U == 0U) ? 65.0f : 0.0f;
+    near(s_ctrl.axes[axis].command_position_rad, zero_deg * MOTOR_DEG_TO_RAD);
 
     tick += MOTOR_ZERO_FLASH_MS - 1U;
     stationary_feedback();
-    s_ctrl.axes[axis].feedback_position_rad =
-        s_ctrl.axes[axis].cfg.drive_zero_angle_deg * MOTOR_DEG_TO_RAD;
+    /* Feed the CAN midpoint (motor zero), independent of the configured joint offset. */
+    MotorFeedbackFrame zero = {
+      .bus = expected_bus, .id = expected_node, .length = 8U,
+      .data = {0x80, 0x00, 0x80, 0x08, 0x00, 65, 0, 1}
+    };
+    DogController_ProcessFeedbackFrame(&s_ctrl, &zero, tick);
+    assert(fabsf(s_ctrl.axes[axis].feedback_position_rad * MOTOR_RAD_TO_DEG - zero_deg) < 0.012f);
     service();
     assert(!strstr(output, "OK ZERO"));
     ++tick;
@@ -203,6 +251,13 @@ static void test_drive_zero(void)
     char reply[] = "OK ZERO A FLASH\r\n";
     reply[8] = AXIS_LABELS[axis];
     assert(strstr(output, reply));
+    if (axis % 3U == 0U) {
+      char label[48];
+      snprintf(label, sizeof(label), "%c(id=%u) angle=+65.00 deg", AXIS_LABELS[axis], axis + 1U);
+      clear_output();
+      command("QZ");
+      assert(strstr(output, label));
+    }
     settle_for_zero();
   }
 
@@ -358,7 +413,7 @@ static void test_report(void)
   DogController_ProcessFeedbackFrame(&s_ctrl, &extreme, tick);
   clear_output();
   command("QZ");
-  assert(strstr(output, "f(id=12) angle=-716.20 deg"));
+  assert(strstr(output, "f(id=12) angle=+716.20 deg"));
   tick += MOTOR_FEEDBACK_FRESH_MS + 1U;
   clear_output();
   command("QZ");
@@ -440,8 +495,8 @@ static void test_framing_and_movement(void)
 
 static void test_ranges_and_feedback_guards(void)
 {
-  const float lower[12] = {-30, -90, -90, -30, -90, -90, -30, -90, -90, -30, -90, -90};
-  const float upper[12] = {60, 0, 90, 60, 0, 90, 60, 0, 90, 60, 0, 90};
+  const float lower[12] = {-25, -90, -90, -25, -90, -90, -25, -90, -90, -25, -90, -90};
+  const float upper[12] = {65, 0, 90, 65, 0, 90, 65, 0, 90, 65, 0, 90};
   float angles[MOTOR_COUNT] = {0};
   float speeds[MOTOR_COUNT];
   for (unsigned i = 0; i < MOTOR_COUNT; i++) speeds[i] = 0.3f;
@@ -501,11 +556,11 @@ static void test_velocity_and_sessions(void)
   fresh_zero();
   command("VA1B1C1D1E1F1a1b1c1d1e1f1Z");
   advance_control(3500);
-  const float upper[12] = {60, 0, 90, 60, 0, 90, 60, 0, 90, 60, 0, 90};
+  const float upper[12] = {65, 0, 90, 65, 0, 90, 65, 0, 90, 65, 0, 90};
   assert_targets(upper);
   command("VA-1B-1C-1D-1E-1F-1a-1b-1c-1d-1e-1f-1Z");
   advance_control(3500);
-  const float lower[12] = {-30, -90, -90, -30, -90, -90, -30, -90, -90, -30, -90, -90};
+  const float lower[12] = {-25, -90, -90, -25, -90, -90, -25, -90, -90, -25, -90, -90};
   assert_targets(lower);
   fresh_zero();
   command(TWELVE_PD);
@@ -669,6 +724,11 @@ static void test_single_motor_velocity(void)
     assert(s_ctrl.axes[i].raw_velocity_mode == 1U);
     assert(fabsf(s_ctrl.axes[i].raw_motor_velocity_rad_s - 0.3f) < 1e-4f);
     float pos0 = s_ctrl.axes[i].raw_motor_position_rad;
+    const MotorAxisState *axis = &s_ctrl.axes[i];
+    float native = (axis->feedback_position_rad + axis->position_zero_rad -
+                    axis->cfg.drive_zero_angle_deg * MOTOR_DEG_TO_RAD) *
+                   axis->cfg.gear_ratio * axis->cfg.direction;
+    near(pos0, native);
     uint8_t frame[8];
     Motorevo_PackRawMitSlot(s_ctrl.axes[i].cfg.range, pos0 + 0.3f * 0.005f, 0.3f,
                             s_ctrl.axes[i].cfg.mit_kp, s_ctrl.axes[i].cfg.mit_kd,
@@ -772,6 +832,7 @@ int main(void)
   test_single_motor_velocity();
   test_motion_log_usb_commands();
   test_drive_zero();
+  test_speed_warnings();
 
   uint8_t block[64], readback[256];
   memset(block, 'x', 64U);

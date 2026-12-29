@@ -42,7 +42,7 @@ from leg_kinematics import (
     ik_right_rear,
 )
 from usb_cdc import UsbCdcPort
-from usb_motor import AXES, POSITION_LIMITS, validate, write_all
+from usb_motor import AXES, POSITION_LIMITS, startup_position_errors, validate, write_all
 
 
 LEG_NAMES: Tuple[str, ...] = ("FL", "FR", "RL", "RR")
@@ -398,11 +398,17 @@ def query_initial_state(
     reader.latest.clear()
     write_all(link.fd, b"QZ")
     deadline = time.monotonic() + timeout_s
+    bad = []
     while time.monotonic() < deadline:
         reader.poll(min(0.05, deadline - time.monotonic()))
         if len(reader.latest) == 12:
             reader.check_health(require_all_axes=True, check_torque=False)
-            return dict(reader.latest)
+            # Wait for the board's stationary check, never infer an offset on the host.
+            bad = startup_position_errors(reader.latest)
+            if not bad:
+                return dict(reader.latest)
+    if bad:
+        raise RuntimeError("上电反馈越界，未发送运动指令，请检查关节姿态和零位 " + " ".join(bad))
     missing = [a for a in AXES if a not in reader.latest]
     raise TimeoutError(
         f"等待 QZ 12 轴反馈超时（缺少：{','.join(missing)}）；"
@@ -509,12 +515,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--device", help="USB CDC 设备，如 /dev/ttyACM0；默认自动匹配唯一端口")
     parser.add_argument("--dry-run", action="store_true", help="仅计算并校验 12 轴站立角度与指令格式，不连接硬件")
     parser.add_argument("--legs", default="all", help="参与站立的腿：all(默认四腿)/right(仅右腿FR+RR)/left(仅左腿FL+RL)/front/rear 或 FL,FR,RL,RR 组合；未选中的腿保持初始角度")
-    parser.add_argument("--stand-z-mm", type=float, default=-250.0, help="目标站立足端 Z 高度 mm（相对髋轴向下为负，默认 -250 mm）")
+    parser.add_argument("--stand-z-mm", type=float, default=-285.0, help="目标站立足端 Z 高度 mm（相对髋轴向下为负，默认 %(default)g mm）")
     parser.add_argument("--front-x-mm", type=float, default=0.0, help="前腿足端 X 偏移 mm（默认 0 mm，位于髋俯仰轴正下方）")
     parser.add_argument("--rear-x-mm", type=float, default=0.0, help="后腿足端 X 偏移 mm（默认 0 mm，位于髋俯仰轴正下方）")
     parser.add_argument("--roll-deg", type=float, default=0.0, help="四条腿髋侧摆目标角（默认 0.0°）")
     parser.add_argument("--angles", help="可选：直接指定 URDF 原生角度 膝(q3),大腿(q2),侧摆(q1)（度），如 10.3,-42.8,0（覆盖 IK 计算）")
-    parser.add_argument("--knee-zero-urdf-deg", type=float, default=60.0, help="兼容参数（下位机已内置膝关节 +60° 偏置并直接收发 URDF 角度）")
+    parser.add_argument("--knee-zero-urdf-deg", type=float, default=65.0, help="兼容参数（下位机已内置膝关节 +65° 偏置并直接收发 URDF 角度）")
     parser.add_argument("--stand-time", type=float, default=3.0, help="平滑起身所用最少秒数（默认 3.0 s）")
     parser.add_argument("--max-speed", type=float, default=0.35, help="起身/下蹲过程最大关节角速度 rad/s（默认 0.35）")
     parser.add_argument("--rate", type=float, default=100.0, help="MIT PD 指令发送频率 Hz（默认 100 Hz）")

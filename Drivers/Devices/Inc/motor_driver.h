@@ -51,6 +51,7 @@ typedef struct {
   float mit_kd;
   float damp_kd;
   float torque_limit_nm;
+  float motor_speed_warn_rad_s;
 } MotorAxisConfig;
 
 typedef struct {

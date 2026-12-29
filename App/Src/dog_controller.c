@@ -5,6 +5,7 @@
 #include "motor_velocity_reference.h"
 #include "safety_monitor.h"
 #include "soft_timer.h"
+#include "telemetry_fmt.h"
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -272,6 +273,19 @@ void DogController_ProcessFeedbackFrame(DogController *ctrl,
       (axis->feedback_status & MOTOR_FAULT_STATUS_MASK) == 0U) {
     ctrl->motor1_torque_peak_nm = fmaxf(ctrl->motor1_torque_peak_nm, fabsf(axis->feedback_torque_nm));
   }
+#else
+  /* Latch a short excursion until the next successful USB feedback report. */
+  float speed = fabsf(parsed.velocity_rad_s) * axis->cfg.gear_ratio;
+  int over = ctrl->comm_connected && (parsed.status & 1U) != 0U &&
+             (parsed.status & MOTOR_FAULT_STATUS_MASK) == 0U &&
+             speed > axis->cfg.motor_speed_warn_rad_s;
+  if (over && (!axis->speed_warn_active || axis->speed_warn_pending_rad_s > 0.0f ||
+               now_ms - axis->last_feedback_tick > MOTOR_FEEDBACK_FRESH_MS) &&
+      speed > axis->speed_warn_pending_rad_s) {
+    axis->speed_warn_pending_rad_s = speed;
+    axis->speed_warn_tick = now_ms;
+  }
+  axis->speed_warn_active = (uint8_t)over;
 #endif
 
   axis->feedback_sequence++;
@@ -819,6 +833,99 @@ int DogController_HasFreshFeedback(const DogController *ctrl, uint32_t now_ms)
   return 1;
 }
 
+#if !DOGH7_MOTOR1_CALIBRATION
+/* Match one complete pose, never independently choose an offset per axis.
+ * Each row is a pair of front/rear knee angles after removing the drive shift.
+ * The 285 mm rows include the loaded and unloaded poses seen in the logs. */
+static int matches_boot_stance(const DogController *ctrl, float shift)
+{
+  static const float knee_deg[][2] = {
+    {-8.67f, -13.36f},  /* 285/293 mm */
+    {-8.67f, -12.00f},  /* 285/293 mm under load */
+    {-8.00f,  -8.00f},  /* 285/285 mm */
+    {-15.82f, -15.82f}, /* 297/297 mm */
+    {-21.03f, -21.03f}  /* 305/305 mm */
+  };
+  for (size_t pose = 0; pose < sizeof(knee_deg) / sizeof(knee_deg[0]); ++pose) {
+    uint8_t i = 0;
+    for (; i < MOTOR_COUNT; i += 3U) {
+      float angle = (ctrl->axes[i].feedback_position_rad - shift) * MOTOR_RAD_TO_DEG;
+      if (!(fabsf(angle - knee_deg[pose][i / 6U]) <= 1.0f)) break;
+    }
+    if (i == MOTOR_COUNT) return 1;
+  }
+  return 0;
+}
+
+static void check_boot_pose(DogController *ctrl, uint32_t now_ms)
+{
+  if (ctrl->boot_pose.closed || ctrl->fsm.state == DOG_STATE_INIT) return;
+  if (ctrl->fsm.state != DOG_STATE_IDLE || ctrl->fsm.transition_count != 1U ||
+      SoftTimer_Elapsed(now_ms, ctrl->fsm.entered_tick_ms) >= KNEE_BOOT_CHECK_MS ||
+      ctrl->drive_zero.axis_number != 0U) {
+    ctrl->boot_pose.closed = 1U;
+    return;
+  }
+  if (!DogController_HasFreshFeedback(ctrl, now_ms)) {
+    ctrl->boot_pose.tracking = 0U;
+    return;
+  }
+  if (SoftTimer_Elapsed(now_ms, ctrl->boot_pose.last_ms) > MOTOR_FEEDBACK_FRESH_MS) {
+    ctrl->boot_pose.tracking = 0U;
+  }
+  for (uint8_t i = 0; i < MOTOR_COUNT; ++i) {
+    const MotorAxisState *m = &ctrl->axes[i];
+    if (!(m->feedback_status & 1U) || DogController_TorqueOutsideLimit(m) ||
+        fabsf(m->feedback_velocity_rad_s) > MOTOR_ZERO_STATIONARY_RAD_S) {
+      ctrl->boot_pose.tracking = 0U;
+      return;
+    }
+  }
+
+  const float shift = KNEE_BOOT_SHIFT_DEG * MOTOR_DEG_TO_RAD;
+  if (!matches_boot_stance(ctrl, shift)) {
+    ctrl->boot_pose.closed = 1U;
+    return;
+  }
+  for (uint8_t i = 0; i < MOTOR_COUNT; i += 3U) {
+    const MotorAxisState *knee = &ctrl->axes[i];
+    float thigh = ctrl->axes[i + 1U].feedback_position_rad * MOTOR_RAD_TO_DEG;
+    float roll = ctrl->axes[i + 2U].feedback_position_rad * MOTOR_RAD_TO_DEG;
+    if (knee->position_zero_rad != 0.0f ||
+        !(thigh >= -40.0f && thigh <= -28.0f && fabsf(roll) <= 5.0f)) {
+      ctrl->boot_pose.closed = 1U;
+      return;
+    }
+    if (fabsf(knee->feedback_position_rad - ctrl->boot_pose.knee_rad[i / 3U]) >
+        MOTOR_ZERO_STATIONARY_DRIFT_RAD) {
+      ctrl->boot_pose.tracking = 0U;
+    }
+  }
+  ctrl->boot_pose.last_ms = now_ms;
+  if (!ctrl->boot_pose.tracking) {
+    for (uint8_t i = 0; i < MOTOR_COUNT; i += 3U) {
+      ctrl->boot_pose.knee_rad[i / 3U] = ctrl->axes[i].feedback_position_rad;
+    }
+    ctrl->boot_pose.since_ms = now_ms;
+    ctrl->boot_pose.tracking = 1U;
+    return;
+  }
+  if (SoftTimer_Elapsed(now_ms, ctrl->boot_pose.since_ms) < MOTOR_ZERO_STATIONARY_MS) return;
+
+  /* Feedback subtracts this RAM offset, MIT packing adds it back. No drive
+   * zero write, no state transition, and no change to the native hold point. */
+  ctrl->boot_pose.closed = 1U;
+  for (uint8_t i = 0; i < MOTOR_COUNT; i += 3U) {
+    MotorAxisState *m = &ctrl->axes[i];
+    m->position_zero_rad = shift;
+    m->feedback_position_rad -= shift;
+    m->command_position_rad = m->target_position_rad = m->feedback_position_rad;
+    m->target_position_deg = m->feedback_position_rad * MOTOR_RAD_TO_DEG;
+    m->zero_stationary = 0U;
+  }
+}
+#endif
+
 void DogController_HoldPosition(DogController *ctrl, uint32_t now_ms)
 {
 #if DOGH7_MOTOR1_CALIBRATION
@@ -1067,6 +1174,15 @@ static void service_drive_zero(DogController *ctrl, uint32_t now_ms)
 void DogController_ApplyCommand(DogController *ctrl, const MotorCommand *command, uint32_t now_ms)
 {
   if (command->kind == MOTOR_COMMAND_QUERY) {
+#if !DOGH7_MOTOR1_CALIBRATION
+    for (uint8_t i = 0; i < MOTOR_COUNT; i += 3U) {
+      if (ctrl->axes[i].position_zero_rad == 0.0f) continue;
+      char line[64], offset[24];
+      Telemetry_FormatFloat(offset, sizeof(offset), ctrl->axes[i].position_zero_rad * MOTOR_RAD_TO_DEG, 2U);
+      snprintf(line, sizeof(line), "KNEE_BOOT %c subtract=%s deg RAM\r\n", ctrl->axes[i].cfg.axis_label, offset);
+      DogTelemetry_SendText(ctrl, line);
+    }
+#endif
     DogTelemetry_ReportFeedback(ctrl, now_ms);
 #if DOGH7_MOTOR1_CALIBRATION
     DogTelemetry_ReportCalibrationCanStatus(ctrl);
@@ -1222,7 +1338,8 @@ void DogController_ApplyCommand(DogController *ctrl, const MotorCommand *command
 
     if (!motion_was_active || target->control_output_suspended != 0U ||
         target->raw_velocity_mode == 0U) {
-      float raw_pos = (target->feedback_position_rad + target->position_zero_rad) *
+      float raw_pos = (target->feedback_position_rad + target->position_zero_rad -
+                       target->cfg.drive_zero_angle_deg * MOTOR_DEG_TO_RAD) *
                       target->cfg.gear_ratio * target->cfg.direction;
       target->raw_motor_position_rad = clamp_f(raw_pos,
                                                target->cfg.range->theta_min,
@@ -1352,6 +1469,10 @@ void DogController_ServiceHost(DogController *ctrl, uint32_t now_ms)
 
   if (ctrl->comm_session != comm_session(ctrl) || (ctrl->comm_connected != 0U && !connected)) {
 #if !DOGH7_MOTOR1_CALIBRATION
+    for (uint8_t i = 0U; i < MOTOR_COUNT; i++) {
+      ctrl->axes[i].speed_warn_active = 0U;
+      ctrl->axes[i].speed_warn_pending_rad_s = 0.0f;
+    }
     if (!DogFsm_IsTorqueDamping(&ctrl->fsm)) {
       int was_estop = (ctrl->fsm.state == DOG_STATE_ESTOP);
       clear_torque_protection(ctrl);
@@ -1379,6 +1500,9 @@ void DogController_ServiceHost(DogController *ctrl, uint32_t now_ms)
 #endif
 
   service_drive_zero(ctrl, now_ms);
+#if !DOGH7_MOTOR1_CALIBRATION
+  check_boot_pose(ctrl, now_ms);
+#endif
 
   if (DogFsm_IsMotionActive(&ctrl->fsm)) {
     if (!connected || !DogController_HasFreshFeedback(ctrl, now_ms)) {

@@ -37,7 +37,7 @@ from leg_kinematics import (
     format_twelve_axis_position_command,
 )
 from usb_cdc import UsbCdcPort
-from usb_motor import AXES, POSITION_LIMITS, validate, write_all
+from usb_motor import AXES, POSITION_LIMITS, startup_position_errors, validate, write_all
 
 
 FEEDBACK_OK_RE = re.compile(
@@ -387,11 +387,17 @@ def query_initial_state(link: UsbCdcPort, reader: UsbFeedbackReader, timeout_s: 
     reader.latest.clear()
     write_all(link.fd, b"QZ")
     deadline = time.monotonic() + timeout_s
+    bad = []
     while time.monotonic() < deadline:
         reader.poll(min(0.05, deadline - time.monotonic()))
         if len(reader.latest) == len(AXES):
             reader.check_health(require_all_axes=True)
-            return dict(reader.latest)
+            # Wait for the board's stationary check, never infer an offset on the host.
+            bad = startup_position_errors(reader.latest)
+            if not bad:
+                return dict(reader.latest)
+    if bad:
+        raise RuntimeError("上电反馈越界，未发送运动指令，请检查关节姿态和零位 " + " ".join(bad))
     missing = [a for a in AXES if a not in reader.latest]
     raise TimeoutError(
         f"等待 QZ 12 轴反馈超时（缺少：{','.join(missing)}）；请检查供电、双路 CAN FD 总线及 12 电机固件"
@@ -508,7 +514,7 @@ def print_plan_summary(plan: GaitPlan, motor_group: str) -> None:
     print(
         f"连杆参数 (URDF 右后): L1={g.thigh_length_m*1000:.1f} mm, L2={g.calf_length_m*1000:.1f} mm, "
         f"alpha0={math.degrees(g.calf_zero_angle_rad):.2f}°, "
-        f"URDF 原生角度协议（{a_lbl} 机械零位=+60.0°）"
+        f"URDF 原生角度协议（{a_lbl} 机械零位={g.knee_zero_urdf_deg:+.1f}°）"
     )
     mode_desc = f"mode={p.gait_mode}" if p.gait_mode == "ellipse" else f"mode=cycloid/{p.stance_profile}"
     print(
@@ -521,7 +527,7 @@ def print_plan_summary(plan: GaitPlan, motor_group: str) -> None:
         f"起始站立角 (phase=0): {a_lbl}={w0.knee_deg:+.2f}°, {b_lbl}={w0.hip_pitch_deg:+.2f}°, {c_lbl}={w0.hip_roll_deg:+.2f}°"
     )
     print(
-        f"关节角度范围: {a_lbl}=[{plan.knee_range_deg[0]:+.2f}°, {plan.knee_range_deg[1]:+.2f}°] (限位 -30~60°) | "
+        f"关节角度范围: {a_lbl}=[{plan.knee_range_deg[0]:+.2f}°, {plan.knee_range_deg[1]:+.2f}°] (限位 -25~65°) | "
         f"{b_lbl}=[{plan.hip_pitch_range_deg[0]:+.2f}°, {plan.hip_pitch_range_deg[1]:+.2f}°] (限位 -90~0°) | "
         f"{c_lbl}=[{plan.hip_roll_range_deg[0]:+.2f}°, {plan.hip_roll_range_deg[1]:+.2f}°] (限位 -90~90°)"
     )
@@ -618,7 +624,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--init-speed", type=float, default=0.25, help="起步移动到站立姿态的速度 rad/s（默认 0.25）")
     parser.add_argument("--hold-other", "--hold-def", dest="hold_other",
                         help="手动指定另一条腿三轴保持角度（度），例如 0,0,0；默认自动读取 QZ 保持当前角")
-    parser.add_argument("--knee-zero-urdf-deg", type=float, default=60.0, help="实机膝关节 0° 对应的 URDF 右后3_joint 角度（默认 +60°）")
+    parser.add_argument("--knee-zero-urdf-deg", type=float, default=65.0, help="实机膝关节 0° 对应的 URDF 右后3_joint 角度（默认 +65°）")
     parser.add_argument("--roll-sign", type=int, choices=(-1, 1), default=1, help="侧摆轴相对 URDF 右后1_joint 的符号（默认 +1）")
     parser.add_argument("--margin-deg", type=float, default=2.0, help="软件限位内缩安全余量（默认 2.0°）")
     parser.add_argument("--telemetry-interval", type=float, default=0.25, help="运行期终端打印反馈间隔秒数（默认 0.25 s）")

@@ -58,6 +58,12 @@ typedef struct {
   float raw_motor_velocity_rad_s;
   float position_speed_rad_s;
 
+#if !DOGH7_MOTOR1_CALIBRATION
+  float speed_warn_pending_rad_s;
+  uint32_t speed_warn_tick;
+  uint8_t speed_warn_active;
+#endif
+
   uint32_t torque_over_ms;
   uint32_t torque_hard_over_ms;
   float torque_hold_start_rad;
@@ -124,6 +130,15 @@ typedef struct {
   uint8_t tof_consecutive_errors;
 
 #if !DOGH7_MOTOR1_CALIBRATION
+  /* One observation during initial IDLE, independent of USB and ZERO commands. */
+  struct {
+    float knee_rad[MOTOR_COUNT / 3U];
+    uint32_t since_ms;
+    uint32_t last_ms;
+    uint8_t tracking;
+    uint8_t closed;
+  } boot_pose;
+
   /* Over-torque descent telemetry & diagnostics */
   uint8_t torque_report_pending;
   char torque_trip_axis;

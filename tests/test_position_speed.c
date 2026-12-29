@@ -69,8 +69,8 @@ static void step(MotorAxisState *motor, unsigned milliseconds)
 
 static void test_direct_pd_move(unsigned index, int reverse)
 {
-  float lower = (index % 3U == 0U) ? -30.0f : -90.0f;
-  float upper = (index % 3U == 0U) ? 60.0f : ((index % 3U == 1U) ? 0.0f : 90.0f);
+  float lower = (index % 3U == 0U) ? -25.0f : -90.0f;
+  float upper = (index % 3U == 0U) ? 65.0f : ((index % 3U == 1U) ? 0.0f : 90.0f);
   MotorAxisState motor = make_axis(index, reverse ? upper : lower, reverse ? lower : upper, 0.0f, 0U);
   step(&motor, 5U);
   near(motor.command_position_rad, motor.target_position_rad);
@@ -82,8 +82,8 @@ static void test_direct_pd_move(unsigned index, int reverse)
 
 static void test_speed_ramp_move(unsigned index, int reverse, float speed, unsigned duration)
 {
-  float lower = (index % 3U == 0U) ? -30.0f : -90.0f;
-  float upper = (index % 3U == 0U) ? 60.0f : ((index % 3U == 1U) ? 0.0f : 90.0f);
+  float lower = (index % 3U == 0U) ? -25.0f : -90.0f;
+  float upper = (index % 3U == 0U) ? 65.0f : ((index % 3U == 1U) ? 0.0f : 90.0f);
   MotorAxisState motor = make_axis(index, reverse ? upper : lower, reverse ? lower : upper, speed, 1U);
   float sign = reverse ? -1.0f : 1.0f;
   float origin = motor.command_position_rad;
@@ -104,7 +104,7 @@ static void test_speed_ramp_move(unsigned index, int reverse, float speed, unsig
 
 static void test_retarget_and_velocity_mode(unsigned index)
 {
-  MotorAxisState motor = make_axis(index, -30.0f, -10.0f, 0.0f, 0U);
+  MotorAxisState motor = make_axis(index, -25.0f, -10.0f, 0.0f, 0U);
   step(&motor, 5U);
   near(motor.command_position_rad, -10.0f * MOTOR_DEG_TO_RAD);
   near(motor.command_velocity_rad_s, 0.0f);
@@ -137,7 +137,8 @@ int main(void)
   for (unsigned i = 0; i < MOTOR_COUNT; i++) {
     test_direct_pd_move(i, 0);
     test_direct_pd_move(i, 1);
-    float span_rad = (i % 3U == 2U ? 180.0f : 90.0f) * MOTOR_DEG_TO_RAD;
+    const float spans_deg[] = {90.0f, 90.0f, 180.0f};
+    float span_rad = spans_deg[i % 3U] * MOTOR_DEG_TO_RAD;
     float speed = (i % 3U == 0U) ? 0.5f : 1.0f;
     unsigned expected_ms = (unsigned)(ceilf(span_rad / speed / 0.005f) * 5.0f);
     test_speed_ramp_move(i, 0, speed, expected_ms);

@@ -13,8 +13,8 @@ DogH7 hardware coordinate mapping (aligned 1:1 to robot.urdf in degrees):
   - B/E/b/e (hip pitch, -90..0 deg):
       0 deg   -> thigh vertical straight down (-Z), same as URDF q2 = 0 deg.
       < 0 deg -> thigh swings backward (knee toward -X): q2_urdf = angle.
-  - A/D/a/d (knee with 3:1 reducer, -30..+60 deg):
-      +60 deg -> calf folded tight against thigh mechanical stop (drive mechanical zero = +60 deg).
+  - A/D/a/d (knee with 3:1 reducer, -25..+65 deg):
+      +65 deg -> calf folded tight against thigh mechanical stop (drive mechanical zero = +65 deg).
       0 deg   -> URDF zero pose (thigh-calf interior angle 101.5 deg).
       < 0 deg -> calf extends further straight: q3_urdf = angle.
   - C/F/c/f (hip roll, -90..+90 deg):
@@ -33,7 +33,7 @@ from typing import List, Tuple
 
 
 MOTOR_POSITION_LIMITS_DEG: Tuple[Tuple[float, float], ...] = (
-    (-30.0, 60.0),  # Knee:      A/D/a/d (3:1, URDF q3, drive zero = +60 deg)
+    (-25.0, 65.0),  # Knee:      A/D/a/d (3:1, URDF q3, drive zero = +65 deg)
     (-90.0, 0.0),   # Hip pitch: B/E/b/e (1:1, URDF q2)
     (-90.0, 90.0),  # Hip roll:  C/F/c/f (1:1, URDF q1)
 )
@@ -54,10 +54,10 @@ class RightRearLegGeometry:
     hip2_x_in_base_m: float = -0.274
     hip1_y_in_base_m: float = -0.115
     foot_radius_m: float = 0.01538
-    knee_zero_urdf_deg: float = 60.0
+    knee_zero_urdf_deg: float = 65.0
     roll_sign: float = 1.0
     urdf_knee_min_deg: float = -50.0
-    urdf_knee_max_deg: float = 60.0
+    urdf_knee_max_deg: float = 65.0
 
     @property
     def calf_length_m(self) -> float:

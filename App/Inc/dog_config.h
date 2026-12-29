@@ -74,10 +74,11 @@ extern "C" {
 /* Single-motor bench calibration uses the native shaft direction. */
 #define MOTOR1_DIRECTION            ( 1.0f)
 #else
-#define MOTOR1_DIRECTION            (-1.0f)
+/* 12-axis left front: knee, thigh, roll. The other legs derive their signs below. */
+#define MOTOR1_DIRECTION            ( 1.0f)
+#define MOTOR2_DIRECTION            (-1.0f)
+#define MOTOR3_DIRECTION            ( 1.0f)
 #endif
-#define MOTOR2_DIRECTION            ( 1.0f)
-#define MOTOR3_DIRECTION            (-1.0f)
 #define MOTOR_NATIVE_CW_SIGN        ( 1.0f)
 
 /* Motor CAN mapping ranges */
@@ -105,9 +106,12 @@ extern "C" {
 #define MOTOR1_POSITION_MAX_DEG      ( 90.0f)
 #define MOTOR1_DRIVE_ZERO_DEG        (  0.0f)
 #else
-#define MOTOR1_POSITION_MIN_DEG      (-30.0f)
-#define MOTOR1_POSITION_MAX_DEG      ( 60.0f)
-#define MOTOR1_DRIVE_ZERO_DEG        ( 60.0f)
+#define MOTOR1_POSITION_MIN_DEG      (-25.0f)
+#define MOTOR1_POSITION_MAX_DEG      ( 65.0f)
+#define MOTOR1_DRIVE_ZERO_DEG        ( 65.0f)
+/* Measured on this set of drives across power cycles, NOT a 360-degree wrap. */
+#define KNEE_BOOT_SHIFT_DEG          (410.0f / MOTOR1_GEAR_RATIO)
+#define KNEE_BOOT_CHECK_MS           (2000U)
 #endif
 #define MOTOR2_POSITION_MIN_DEG      (-90.0f)
 #define MOTOR2_POSITION_MAX_DEG      (  0.0f)
@@ -200,6 +204,11 @@ extern "C" {
 #define MOTOR3_MIT_KD                (MOTOR_OUT_MIT_KD / MOTOR3_GEAR_RATIO)     // 4.0f
 #endif
 #define MOTOR_MIT_TORQUE             ( 0.0f)
+
+/* Motor shaft feedback only. These thresholds do not clamp commands or trip protection. */
+#define MOTOR_KNEE_SPEED_WARN_RAD_S  (9.0f)
+#define MOTOR_THIGH_SPEED_WARN_RAD_S (3.0f)
+#define MOTOR_HIP_SPEED_WARN_RAD_S   (3.0f)
 
 /* Over-torque protection thresholds & S-curve fade parameters */
 /* 扭矩保护参数 */

@@ -186,10 +186,24 @@ void DogTelemetry_ReportFeedback(DogController *ctrl, uint32_t now_ms)
 #endif
 
   /* Keep full 12-axis + IMU message buffer static to protect the 4 KiB main stack. */
-  static char message[384U * (MOTOR_COUNT + 1U)];
+  static char message[384U * (MOTOR_COUNT + 1U) + 96U * MOTOR_COUNT];
   size_t used = 0U;
 
 #if !DOGH7_IMU_ONLY_LOG
+#if !DOGH7_MOTOR1_CALIBRATION
+  for (uint8_t i = 0U; i < MOTOR_COUNT; i++) {
+    const MotorAxisState *motor = &ctrl->axes[i];
+    if (motor->speed_warn_pending_rad_s == 0.0f) continue;
+    char speed[24], limit[24];
+    Telemetry_FormatFloat(speed, sizeof(speed), motor->speed_warn_pending_rad_s, 3U);
+    Telemetry_FormatFloat(limit, sizeof(limit), motor->cfg.motor_speed_warn_rad_s, 3U);
+    int n = snprintf(message + used, sizeof(message) - used,
+                     "WARN SPEED %c motor_abs=%s rad/s limit=%s rad/s tick=%lu\r\n",
+                     motor->cfg.axis_label, speed, limit, (unsigned long)motor->speed_warn_tick);
+    if (n < 0 || (size_t)n >= sizeof(message) - used) return;
+    used += (size_t)n;
+  }
+#endif
   for (uint8_t i = 0U; i < MOTOR_COUNT; i++) {
     const MotorAxisState *motor = &ctrl->axes[i];
     uint32_t age = now_ms - motor->last_feedback_tick;
@@ -294,7 +308,12 @@ void DogTelemetry_ReportFeedback(DogController *ctrl, uint32_t now_ms)
   }
 #endif
 
-  (void)comm_send_bytes(ctrl, message, (uint32_t)used);
+  if (!comm_send_bytes(ctrl, message, (uint32_t)used)) return;
+#if !DOGH7_IMU_ONLY_LOG && !DOGH7_MOTOR1_CALIBRATION
+  for (uint8_t i = 0U; i < MOTOR_COUNT; i++) {
+    ctrl->axes[i].speed_warn_pending_rad_s = 0.0f;
+  }
+#endif
 #endif
 }
 

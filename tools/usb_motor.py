@@ -14,10 +14,17 @@ from usb_cdc import UsbCdcPort
 
 
 AXES = "ABCDEFabcdef"
-POSITION_LIMITS = ((-30, 60), (-90, 0), (-90, 90)) * 4
+POSITION_LIMITS = ((-25, 65), (-90, 0), (-90, 90)) * 4
 SINGLE_AXIS_POSITION_LIMITS = ((0, 90),)
 SPEED_LIMITS = (1, 3, 3) * 4
 MAX_COMMAND_LENGTH = 512
+
+
+def startup_position_errors(snapshot):
+    """Match the board's 5 degree feedback margin before clamping any PD target."""
+    return [f"{ax}={snapshot[ax].angle_deg:+.2f}°"
+            for ax, (lo, hi) in zip(AXES, POSITION_LIMITS)
+            if not lo - 5.0 <= snapshot[ax].angle_deg <= hi + 5.0]
 
 
 def validate(command, single_axis=False):
@@ -68,7 +75,7 @@ def validate(command, single_axis=False):
         if not all(lower <= angle <= upper for angle, (lower, upper) in
                    zip(angles, limits)):
             raise ValueError("1 号角度范围为 0～90 度" if single_axis else
-                             "URDF 角度范围：A/D/a/d 为 -30～60 度，B/E/b/e 为 -90～0 度，C/F/c/f 为 -90～90 度")
+                             "URDF 角度范围：A/D/a/d 为 -25～65 度，B/E/b/e 为 -90～0 度，C/F/c/f 为 -90～90 度")
         if has_speed and not all(0 < speed <= limit for speed, limit in zip(numbers[1::2], SPEED_LIMITS)):
             raise ValueError("1 号位置速度须为正数且 ≤1 rad/s" if single_axis else
                              "位置速度须为正数：A/D/a/d ≤1 rad/s，B/C/E/F/b/c/e/f ≤3 rad/s")

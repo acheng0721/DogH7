@@ -35,7 +35,8 @@ static const MotorAxisConfig s_axis_configs[MOTOR_COUNT] = {
     .position_min_deg = MOTOR1_POSITION_MIN_DEG, .position_max_deg = MOTOR1_POSITION_MAX_DEG,
     .default_position_speed_deg_s = MOTOR1_POSITION_SPEED_DEG_S,
     .mit_kp = MOTOR1_MIT_KP, .mit_kd = MOTOR1_MIT_KD, .damp_kd = MOTOR1_DAMP_KD,
-    .torque_limit_nm = MOTOR1_TORQUE_LIMIT_NM
+    .torque_limit_nm = MOTOR1_TORQUE_LIMIT_NM,
+    .motor_speed_warn_rad_s = MOTOR_KNEE_SPEED_WARN_RAD_S
   },
 #if !DOGH7_MOTOR1_CALIBRATION
   {
@@ -45,7 +46,8 @@ static const MotorAxisConfig s_axis_configs[MOTOR_COUNT] = {
     .position_min_deg = MOTOR2_POSITION_MIN_DEG, .position_max_deg = MOTOR2_POSITION_MAX_DEG,
     .default_position_speed_deg_s = MOTOR2_POSITION_SPEED_DEG_S,
     .mit_kp = MOTOR2_MIT_KP, .mit_kd = MOTOR2_MIT_KD, .damp_kd = MOTOR2_DAMP_KD,
-    .torque_limit_nm = MOTOR2_TORQUE_LIMIT_NM
+    .torque_limit_nm = MOTOR2_TORQUE_LIMIT_NM,
+    .motor_speed_warn_rad_s = MOTOR_THIGH_SPEED_WARN_RAD_S
   },
   {
     .bus = MOTOR_CAN_BUS_1, .id = MOTOR3_ID, .display_id = 3U, .axis_label = 'C',
@@ -54,7 +56,8 @@ static const MotorAxisConfig s_axis_configs[MOTOR_COUNT] = {
     .position_min_deg = MOTOR3_POSITION_MIN_DEG, .position_max_deg = MOTOR3_POSITION_MAX_DEG,
     .default_position_speed_deg_s = MOTOR3_POSITION_SPEED_DEG_S,
     .mit_kp = MOTOR3_MIT_KP, .mit_kd = MOTOR3_MIT_KD, .damp_kd = MOTOR3_DAMP_KD,
-    .torque_limit_nm = MOTOR3_TORQUE_LIMIT_NM
+    .torque_limit_nm = MOTOR3_TORQUE_LIMIT_NM,
+    .motor_speed_warn_rad_s = MOTOR_HIP_SPEED_WARN_RAD_S
   },
   {
     .bus = MOTOR_CAN_BUS_1, .id = MOTOR4_ID, .display_id = 4U, .axis_label = 'D',
@@ -63,7 +66,8 @@ static const MotorAxisConfig s_axis_configs[MOTOR_COUNT] = {
     .position_min_deg = MOTOR4_POSITION_MIN_DEG, .position_max_deg = MOTOR4_POSITION_MAX_DEG,
     .default_position_speed_deg_s = MOTOR4_POSITION_SPEED_DEG_S,
     .mit_kp = MOTOR1_MIT_KP, .mit_kd = MOTOR1_MIT_KD, .damp_kd = MOTOR1_DAMP_KD,
-    .torque_limit_nm = MOTOR4_TORQUE_LIMIT_NM
+    .torque_limit_nm = MOTOR4_TORQUE_LIMIT_NM,
+    .motor_speed_warn_rad_s = MOTOR_KNEE_SPEED_WARN_RAD_S
   },
   {
     .bus = MOTOR_CAN_BUS_1, .id = MOTOR5_ID, .display_id = 5U, .axis_label = 'E',
@@ -72,7 +76,8 @@ static const MotorAxisConfig s_axis_configs[MOTOR_COUNT] = {
     .position_min_deg = MOTOR5_POSITION_MIN_DEG, .position_max_deg = MOTOR5_POSITION_MAX_DEG,
     .default_position_speed_deg_s = MOTOR5_POSITION_SPEED_DEG_S,
     .mit_kp = MOTOR2_MIT_KP, .mit_kd = MOTOR2_MIT_KD, .damp_kd = MOTOR2_DAMP_KD,
-    .torque_limit_nm = MOTOR5_TORQUE_LIMIT_NM
+    .torque_limit_nm = MOTOR5_TORQUE_LIMIT_NM,
+    .motor_speed_warn_rad_s = MOTOR_THIGH_SPEED_WARN_RAD_S
   },
   {
     .bus = MOTOR_CAN_BUS_1, .id = MOTOR6_ID, .display_id = 6U, .axis_label = 'F',
@@ -81,7 +86,8 @@ static const MotorAxisConfig s_axis_configs[MOTOR_COUNT] = {
     .position_min_deg = MOTOR6_POSITION_MIN_DEG, .position_max_deg = MOTOR6_POSITION_MAX_DEG,
     .default_position_speed_deg_s = MOTOR6_POSITION_SPEED_DEG_S,
     .mit_kp = MOTOR3_MIT_KP, .mit_kd = MOTOR3_MIT_KD, .damp_kd = MOTOR3_DAMP_KD,
-    .torque_limit_nm = MOTOR6_TORQUE_LIMIT_NM
+    .torque_limit_nm = MOTOR6_TORQUE_LIMIT_NM,
+    .motor_speed_warn_rad_s = MOTOR_HIP_SPEED_WARN_RAD_S
   },
   {
     .bus = MOTOR_CAN_BUS_2, .id = MOTOR7_ID, .display_id = 7U, .axis_label = 'a',
@@ -90,7 +96,8 @@ static const MotorAxisConfig s_axis_configs[MOTOR_COUNT] = {
     .position_min_deg = MOTOR7_POSITION_MIN_DEG, .position_max_deg = MOTOR7_POSITION_MAX_DEG,
     .default_position_speed_deg_s = MOTOR7_POSITION_SPEED_DEG_S,
     .mit_kp = MOTOR1_MIT_KP, .mit_kd = MOTOR1_MIT_KD, .damp_kd = MOTOR1_DAMP_KD,
-    .torque_limit_nm = MOTOR7_TORQUE_LIMIT_NM
+    .torque_limit_nm = MOTOR7_TORQUE_LIMIT_NM,
+    .motor_speed_warn_rad_s = MOTOR_KNEE_SPEED_WARN_RAD_S
   },
   {
     .bus = MOTOR_CAN_BUS_2, .id = MOTOR8_ID, .display_id = 8U, .axis_label = 'b',
@@ -99,7 +106,8 @@ static const MotorAxisConfig s_axis_configs[MOTOR_COUNT] = {
     .position_min_deg = MOTOR8_POSITION_MIN_DEG, .position_max_deg = MOTOR8_POSITION_MAX_DEG,
     .default_position_speed_deg_s = MOTOR8_POSITION_SPEED_DEG_S,
     .mit_kp = MOTOR2_MIT_KP, .mit_kd = MOTOR2_MIT_KD, .damp_kd = MOTOR2_DAMP_KD,
-    .torque_limit_nm = MOTOR8_TORQUE_LIMIT_NM
+    .torque_limit_nm = MOTOR8_TORQUE_LIMIT_NM,
+    .motor_speed_warn_rad_s = MOTOR_THIGH_SPEED_WARN_RAD_S
   },
   {
     .bus = MOTOR_CAN_BUS_2, .id = MOTOR9_ID, .display_id = 9U, .axis_label = 'c',
@@ -108,7 +116,8 @@ static const MotorAxisConfig s_axis_configs[MOTOR_COUNT] = {
     .position_min_deg = MOTOR9_POSITION_MIN_DEG, .position_max_deg = MOTOR9_POSITION_MAX_DEG,
     .default_position_speed_deg_s = MOTOR9_POSITION_SPEED_DEG_S,
     .mit_kp = MOTOR3_MIT_KP, .mit_kd = MOTOR3_MIT_KD, .damp_kd = MOTOR3_DAMP_KD,
-    .torque_limit_nm = MOTOR9_TORQUE_LIMIT_NM
+    .torque_limit_nm = MOTOR9_TORQUE_LIMIT_NM,
+    .motor_speed_warn_rad_s = MOTOR_HIP_SPEED_WARN_RAD_S
   },
   {
     .bus = MOTOR_CAN_BUS_2, .id = MOTOR10_ID, .display_id = 10U, .axis_label = 'd',
@@ -117,7 +126,8 @@ static const MotorAxisConfig s_axis_configs[MOTOR_COUNT] = {
     .position_min_deg = MOTOR10_POSITION_MIN_DEG, .position_max_deg = MOTOR10_POSITION_MAX_DEG,
     .default_position_speed_deg_s = MOTOR10_POSITION_SPEED_DEG_S,
     .mit_kp = MOTOR1_MIT_KP, .mit_kd = MOTOR1_MIT_KD, .damp_kd = MOTOR1_DAMP_KD,
-    .torque_limit_nm = MOTOR10_TORQUE_LIMIT_NM
+    .torque_limit_nm = MOTOR10_TORQUE_LIMIT_NM,
+    .motor_speed_warn_rad_s = MOTOR_KNEE_SPEED_WARN_RAD_S
   },
   {
     .bus = MOTOR_CAN_BUS_2, .id = MOTOR11_ID, .display_id = 11U, .axis_label = 'e',
@@ -126,7 +136,8 @@ static const MotorAxisConfig s_axis_configs[MOTOR_COUNT] = {
     .position_min_deg = MOTOR11_POSITION_MIN_DEG, .position_max_deg = MOTOR11_POSITION_MAX_DEG,
     .default_position_speed_deg_s = MOTOR11_POSITION_SPEED_DEG_S,
     .mit_kp = MOTOR2_MIT_KP, .mit_kd = MOTOR2_MIT_KD, .damp_kd = MOTOR2_DAMP_KD,
-    .torque_limit_nm = MOTOR11_TORQUE_LIMIT_NM
+    .torque_limit_nm = MOTOR11_TORQUE_LIMIT_NM,
+    .motor_speed_warn_rad_s = MOTOR_THIGH_SPEED_WARN_RAD_S
   },
   {
     .bus = MOTOR_CAN_BUS_2, .id = MOTOR12_ID, .display_id = 12U, .axis_label = 'f',
@@ -135,7 +146,8 @@ static const MotorAxisConfig s_axis_configs[MOTOR_COUNT] = {
     .position_min_deg = MOTOR12_POSITION_MIN_DEG, .position_max_deg = MOTOR12_POSITION_MAX_DEG,
     .default_position_speed_deg_s = MOTOR12_POSITION_SPEED_DEG_S,
     .mit_kp = MOTOR3_MIT_KP, .mit_kd = MOTOR3_MIT_KD, .damp_kd = MOTOR3_DAMP_KD,
-    .torque_limit_nm = MOTOR12_TORQUE_LIMIT_NM
+    .torque_limit_nm = MOTOR12_TORQUE_LIMIT_NM,
+    .motor_speed_warn_rad_s = MOTOR_HIP_SPEED_WARN_RAD_S
   }
 #endif
 };

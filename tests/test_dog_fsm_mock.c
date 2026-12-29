@@ -113,6 +113,113 @@ static void push_all_axes_feedback(MotorMockCtx *mock, const DogController *ctrl
   }
 }
 
+static void test_knee_power_cycle(void)
+{
+  const float reboot[MOTOR_COUNT] = {
+    121.17f, -34.39f, 0.71f, 121.03f, -34.17f, 1.28f,
+    120.67f, -34.04f, 1.15f, 120.70f, -33.78f, 1.17f
+  };
+  const float previous[] = {-15.51f, -15.63f, -16.00f, -15.96f};
+  const float older[MOTOR_COUNT] = {
+    115.65f, -38.76f, 4.05f, 115.56f, -31.14f, 0.91f,
+    115.81f, -31.18f, 0.97f, 115.70f, -31.68f, 1.19f
+  };
+  const float lean[MOTOR_COUNT] = {
+    128.35f, -38.20f, -2.70f, 128.34f, -38.22f, 0.91f,
+    122.82f, -34.33f, 0.86f, 122.90f, -34.22f, 1.17f
+  };
+  const float before_lean[] = {-8.32f, -8.33f, -13.85f, -13.77f};
+  const float level[MOTOR_COUNT] = {
+    128.83f, -39.05f, 1.19f, 129.51f, -37.04f, 1.69f,
+    129.42f, -37.26f, 2.55f, 128.97f, -37.39f, 1.96f
+  };
+  enum { STAND297, STAND305, LEAN, LEVEL, LOADED, MIXED_POSE, MIXED, MOVING, FAULT, STALE, NORMAL, LATE, WRONG_POSE, OVERLOAD };
+  for (int scenario = STAND297; scenario <= OVERLOAD; ++scenario) {
+    DogController ctrl;
+    MotorDriver drv;
+    MotorMockCtx mock;
+    MockComm mc = {0};
+    CommTransport comm = { .ops = &s_mock_comm_ops, .ctx = &mc };
+    ClockOps clk = { .get_tick_ms = mock_get_tick };
+    MotorMock_Init(&drv, &mock);
+    DogController_Init(&ctrl, &drv, NULL, NULL, &comm, &clk);
+    DogController_MarkReady(&ctrl, s_now_ms);
+    const float *raw = reboot;
+    if (scenario == STAND305) raw = older;
+    if (scenario == LEAN || scenario == MIXED_POSE || scenario == LOADED) raw = lean;
+    if (scenario == LEVEL) raw = level;
+    if (scenario == LATE) s_now_ms += KNEE_BOOT_CHECK_MS;
+    for (unsigned elapsed = 0; elapsed <= 300; elapsed += 5) {
+      for (unsigned i = 0; i < MOTOR_COUNT; ++i) {
+        if (scenario == STALE && i == 9 && elapsed >= 100 && elapsed <= 200) continue;
+        float angle = raw[i];
+        if (scenario == LOADED && i == 6) angle = 125.54f;
+        if (scenario == LOADED && i == 9) angle = 124.43f;
+        if (scenario == MIXED_POSE && i == 9) angle = level[i];
+        if (scenario == MIXED && i == 9) angle = -16;
+        if (scenario == WRONG_POSE && i == 1) angle = -70;
+        if (scenario == NORMAL && i % 3 == 0 && elapsed < 100) angle = -16;
+        /* Always inject the original drive bytes, even after recovery. */
+        assert(MotorMock_PushAxisFeedback(&mock, &ctrl.axes[i].cfg, 0.0f, angle * MOTOR_DEG_TO_RAD,
+                                          scenario == MOVING && i == 3 ? 0.1f : 0.0f,
+                                          scenario == OVERLOAD && i == 0 ? 15.0f : 0.0f, 24,
+                                          scenario == FAULT && i == 6 ? 3U : 1U));
+      }
+      DogController_StepMainLoop(&ctrl);
+      assert(ctrl.fsm.state == DOG_STATE_IDLE && mock.zero_start_count == 0);
+      if (elapsed < MOTOR_ZERO_STATIONARY_MS || scenario > LOADED) {
+        for (unsigned i = 0; i < MOTOR_COUNT; ++i) assert(ctrl.axes[i].position_zero_rad == 0);
+      }
+      s_now_ms += 5;
+    }
+    if (scenario > LOADED) {
+      assert(DogController_PositionOutsideLimits(&ctrl.axes[0]));
+      continue;
+    }
+    mc.connected = 1;
+    comm_push_cmd(&mc, "QZ");
+    DogController_StepMainLoop(&ctrl);
+    assert(strstr(mc.tx_buf, "KNEE_BOOT A subtract=+136.67 deg RAM"));
+    for (unsigned i = 0; i < MOTOR_COUNT; ++i) {
+      MotorAxisState *axis = &ctrl.axes[i];
+      assert(!DogController_PositionOutsideLimits(axis));
+      if (i % 3 != 0) {
+        assert(axis->position_zero_rad == 0);
+        continue;
+      }
+      float kp, kd;
+      MotorMock_DecodeLastMitSlot(&mock, &axis->cfg, 0, NULL, NULL, &kp, &kd, NULL);
+      assert(kp < 0.01f && kd < 0.01f);
+      float expected = raw[i] - 136.667f;
+      if (scenario == STAND297) expected = previous[i/3];
+      if (scenario == LEAN) expected = before_lean[i/3];
+      if (scenario == LOADED && i == 6) expected = -11.13f;
+      if (scenario == LOADED && i == 9) expected = -12.24f;
+      assert(fabsf(axis->feedback_position_rad * MOTOR_RAD_TO_DEG - expected) < 0.03f);
+    }
+    if (scenario != STAND297 && scenario != LEAN) continue;
+    comm_clear_tx(&mc);
+    comm_push_cmd(&mc, scenario == LEAN ?
+        "AL-8.32BL-38.20CL-2.70DL-8.33EL-38.22FL0.91aL-13.85bL-34.33cL0.86dL-13.77eL-34.22fL1.17Z" :
+        "AL-15.51BL-34.39CL0.71DL-15.63EL-34.17FL1.28aL-16bL-34.04cL1.15dL-15.96eL-33.78fL1.17Z");
+    s_now_ms += 5;
+    DogController_StepMainLoop(&ctrl);
+    assert(ctrl.fsm.state == DOG_STATE_RUNNING && !strstr(mc.tx_buf, "ERR "));
+    for (unsigned i = 0; i < MOTOR_COUNT; i += 3) {
+      float native, kp;
+      MotorMock_DecodeLastMitSlot(&mock, &ctrl.axes[i].cfg, 0, &native, NULL, &kp, NULL, NULL);
+      assert(fabsf(native * MOTOR_RAD_TO_DEG - raw[i]) < 0.03f && kp > 19.0f);
+    }
+    /* A subsequent drive reset must trip protection, never auto-remap mid-motion. */
+    assert(MotorMock_PushAxisFeedback(&mock, &ctrl.axes[0].cfg, 0, -16 * MOTOR_DEG_TO_RAD, 0, 0, 24, 1));
+    s_now_ms += 5;
+    DogController_StepMainLoop(&ctrl);
+    assert(strstr(mc.tx_buf, "ERR POS_LIMIT A") && ctrl.axes[0].control_output_suspended);
+  }
+  s_now_ms = 0;
+  puts("PASS: cold-start knee offsets, native MIT continuity and invalid pose rejection.");
+}
+
 int main(void)
 {
   DogController ctrl;
@@ -123,6 +230,7 @@ int main(void)
   ClockOps clk = { .get_tick_ms = mock_get_tick, .delay_ms = mock_delay_ms, .wait_irq = mock_wait_irq };
 
   Log_Init(LOG_LEVEL_INFO, test_log_sink, NULL);
+  test_knee_power_cycle();
   MotorMock_Init(&drv, &mock);
   DogController_Init(&ctrl, &drv, NULL, NULL, &comm, &clk);
 
@@ -182,7 +290,7 @@ int main(void)
   DogController_StepMainLoop(&ctrl);
   assert(ctrl.fsm.state == DOG_STATE_RUNNING);
 
-  pos_deg[3] = 66.0f; /* Axis D exceeds +60 + 5 deg margin */
+  pos_deg[3] = 71.0f; /* Axis D exceeds +65 + 5 deg margin */
   comm_clear_tx(&mc);
   s_now_ms += 5U;
   push_all_axes_feedback(&mock, &ctrl, pos_deg, vel_rad, torque);

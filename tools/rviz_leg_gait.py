@@ -247,7 +247,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--stance-profile", choices=("linear", "smooth"), default="smooth", help="支撑相曲线（默认 smooth）")
     parser.add_argument("--rate", type=float, default=50.0, help="发布频率 Hz（默认 50 Hz）")
     parser.add_argument("--speed-scale", type=float, default=1.0, help="仅影响 RViz 播放快慢的倍率（默认 1.0）")
-    parser.add_argument("--knee-zero-urdf-deg", type=float, default=60.0, help="实机膝关节 0° 对应 URDF 右后3_joint 角度（默认 +60°）")
+    parser.add_argument("--knee-zero-urdf-deg", type=float, default=65.0, help="实机膝关节 0° 对应 URDF 右后3_joint 角度（默认 +65°）")
     parser.add_argument("--roll-sign", type=int, choices=(-1, 1), default=1, help="侧摆轴相对 URDF 右后1_joint 的符号（默认 +1）")
     parser.add_argument("--others-pose", choices=("stand", "zero"), default="stand", help="其余三条腿的姿态：stand（站立姿态）或 zero（URDF 零位）")
     parser.add_argument("--no-rviz", action="store_true", help="仅启动 robot_state_publisher 和步态话题，不打开 RViz2 窗口")
