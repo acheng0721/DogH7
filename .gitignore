@@ -1,0 +1,17 @@
+/build/
+/logs/
+__pycache__/
+*.py[cod]
+.venv/
+.env
+# Keep this branch focused on the omni controller.
+/scripts/run_leg_gait.sh
+/scripts/rviz_leg_gait.sh
+/docs/MOTOR1_HOMING.md
+/docs/SINGLE_LEG_GAIT.md
+/tools/motor1_*.py
+/tools/rviz_leg_gait.py
+/tools/usb_leg_gait.py
+/tools/usb_echo.py
+/tests/test_motor1_*.py
+/tests/test_usb_leg_gait_tool.py

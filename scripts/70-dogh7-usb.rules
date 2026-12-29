@@ -1,0 +1,8 @@
+# DogH7 native USB CDC (0483:5740). ST-Link rules come from OpenOCD.
+ACTION=="add|change", SUBSYSTEM=="tty", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5740", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+
+# DAP-WL-ESP / CMSIS-DAP (local USB receiver dongle or virtual USBIP device).
+ACTION=="add|change", SUBSYSTEM=="usb|hidraw", ATTRS{idVendor}=="faed", ATTRS{idProduct}=="4870", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="usb|hidraw", ATTRS{idVendor}=="0d28", ATTRS{idProduct}=="0204", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="usb|hidraw", ATTRS{idVendor}=="c251", ATTRS{idProduct}=="f001", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="usb|hidraw", ATTRS{product}=="*DAP*", MODE="0660", GROUP="plugdev", TAG+="uaccess"
