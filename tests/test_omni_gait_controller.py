@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
 from tools.leg_kinematics import MOTOR_POSITION_LIMITS_DEG
 from tools.omni_gait_controller import (
     _swing_lift,
+    _low_friction_swing,
     LEG_ORDER,
     ImuState,
     OmniGaitConfig,
@@ -132,6 +133,99 @@ class OmniGaitControllerTest(unittest.TestCase):
                 for start, end in zip(pts, pts[1:]):
                     for axis, v in enumerate((vx, vy)):
                         self.assertAlmostEqual((end[axis] - start[axis]) / dt, -v, delta=.0001)
+
+    def test_directional_compensation_only_for_forward_and_left(self):
+        for vx, vy in [(0.145, 0), (0, 0.12), (-0.16, 0), (0, -0.12)]:
+            cmd = OmniVelocityCmd(vx, vy)
+            controllers = [
+                OmniGaitController(OmniGaitConfig.usb_defaults(
+                    low_friction=True, directional_compensation=enabled, step_height_m=0.026))
+                for enabled in (False, True)
+            ]
+            for _ in range(140):
+                old, new = [ctrl.step(0.01, cmd, ImuState()) for ctrl in controllers]
+            if vx > 0 or vy > 0:
+                self.assertNotEqual(old.foot_pos_base, new.foot_pos_base)
+            else:
+                self.assertEqual(old.foot_pos_base, new.foot_pos_base)
+            old, new = [ctrl.step(0.01, cmd, ImuState(yaw_rad=-0.05)) for ctrl in controllers]
+            expected = 0.04 if vx > 0 or vy > 0 else 0.025
+            self.assertAlmostEqual(old.yaw_correction_rad_s, 0.025)
+            self.assertAlmostEqual(new.yaw_correction_rad_s, expected)
+
+    def test_support_adjustment_and_reversal(self):
+        for vx, vy, offset_x, offset_y, duty in [
+            (0.145, 0.0, -0.003, 0.0, 0.545),
+            (0.0, 0.12, 0.0, -0.012, 0.56),
+        ]:
+            ctrl = OmniGaitController(OmniGaitConfig.usb_defaults(low_friction=True, step_height_m=0.026))
+            cmd = OmniVelocityCmd(vx, vy)
+            for _ in range(140):
+                ctrl.step(0.01, cmd, ImuState())
+            ctrl.phase = duty / 2 - 0.01 / ctrl.cfg.trot_period_s
+            out = ctrl.step(0.01, cmd, ImuState())
+            x, y, _ = out.foot_pos_base["FL"]
+            self.assertAlmostEqual(x, ctrl.nominal_foot["FL"][0] + offset_x)
+            self.assertAlmostEqual(y, ctrl.nominal_foot["FL"][1] + offset_y)
+            for _ in range(100):
+                out = ctrl.step(0.01, OmniVelocityCmd(-vx, -vy), ImuState())
+            ctrl.phase = ctrl.cfg.duty_factor / 2 - 0.01 / ctrl.cfg.trot_period_s
+            out = ctrl.step(0.01, OmniVelocityCmd(-vx, -vy), ImuState())
+            self.assertAlmostEqual(out.foot_pos_base["FL"][0], ctrl.nominal_foot["FL"][0])
+            self.assertAlmostEqual(out.foot_pos_base["FL"][1], ctrl.nominal_foot["FL"][1])
+
+    def test_slick_forward_stance_sweep(self):
+        cfg = OmniGaitConfig.usb_defaults(low_friction=True, step_height_m=0.026, slick_floor=True)
+        ctrl = OmniGaitController(cfg)
+        cmd = OmniVelocityCmd(0.145)
+        for _ in range(140):
+            ctrl.step(0.01, cmd, ImuState())
+        duty = 0.56
+        half_stride = cmd.vx_m_s * cfg.trot_period_s * duty / 2
+        center = ctrl.nominal_foot["FL"][0] - 0.007
+        dt = 1e-5
+        for phase, expected in [(0, center + half_stride), (duty / 2, center - 0.08 * half_stride),
+                                (duty, center - half_stride)]:
+            ctrl.phase = (phase - 2 * dt / cfg.trot_period_s) % 1
+            points = [ctrl.step(dt, cmd, ImuState()).foot_pos_base["FL"][0] for _ in range(3)]
+            self.assertAlmostEqual(points[1], expected)
+            if phase in (0, duty):
+                for a, b in zip(points, points[1:]):
+                    self.assertAlmostEqual((b - a) / dt, -cmd.vx_m_s, delta=0.0004)
+
+    def test_slick_floor_preserves_reverse_and_right_trajectories(self):
+        for cmd in (OmniVelocityCmd(-0.16), OmniVelocityCmd(0, -0.12), OmniVelocityCmd(0, 0, 0.45)):
+            profiles = [OmniGaitController(OmniGaitConfig.usb_defaults(
+                low_friction=True, step_height_m=0.026, slick_floor=enabled)) for enabled in (False, True)]
+            for _ in range(160):
+                normal, slick = [ctrl.step(0.01, cmd, ImuState()) for ctrl in profiles]
+                self.assertEqual(slick.joint_deg, normal.joint_deg)
+
+    def test_startup_compensation_only_on_departure(self):
+        for vx, vy, fast in [(0.145, 0, True), (0, 0.12, True), (-0.16, 0, False), (0, -0.12, False)]:
+            ctrl = OmniGaitController(OmniGaitConfig.usb_defaults(low_friction=True, step_height_m=0.026))
+            for _ in range(60):
+                ctrl.step(0.01, OmniVelocityCmd(vx, vy), ImuState())
+            self.assertEqual(ctrl._lift_scale == 1.0, fast)
+            for _ in range(150):
+                out = ctrl.step(0.01, OmniVelocityCmd(), ImuState())
+            self.assertFalse(out.is_trotting)
+            self.assertEqual(out.gait_phase, 0.0)
+            self.assertEqual(ctrl._lift_scale, 0.0)
+            self.assertEqual(out.foot_pos_base, ctrl.nominal_foot)
+
+    def test_low_friction_swing_matches_stance_velocity(self):
+        duty = 0.52
+        dt = 1e-6
+        for weight in (0.0, 0.5, 1.0):
+            for end, sign in [(0.0, 1), (1.0, -1)]:
+                x, z = _low_friction_swing(end, duty, weight)
+                next_x, _ = _low_friction_swing(end + sign * dt, duty, weight)
+                self.assertAlmostEqual(x, 2 * end - 1)
+                self.assertAlmostEqual(z, 0)
+                self.assertAlmostEqual((next_x - x) / (sign * dt), -2 * (1 - duty) / duty, delta=0.0001)
+        heights = [_low_friction_swing(i / 1000, duty)[1] for i in range(1001)]
+        self.assertAlmostEqual(max(heights), 1.0, places=4)
 
     def test_swing_lift(self):
         heights = [_swing_lift(i / 1000) for i in range(1001)]

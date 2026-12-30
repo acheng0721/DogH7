@@ -3,7 +3,7 @@
 
 Automatically builds an accurate MuJoCo MJCF model from DogH7's robot.urdf
 (including exact link masses, inertias, CAD colors, STL meshes, missing DAE->STL
-conversion, fixed foot joints, spherical foot ground contacts, 12 real-hardware
+conversion, fixed foot joints, CAD foot ground contacts, 12 real-hardware
 torque actuators, and a body-mounted IMU sensor), then drives the robot using
 the same 12-axis MIT PD law and OmniGaitController that targets real hardware.
 
@@ -92,16 +92,16 @@ FOOT_LINK_TO_LEG: Dict[str, str] = {
 
 # Hardware-matched joint-side torque limits (Nm):
 #   Knee (3:1): 11.5 Nm motor * 3 = 34.5 Nm joint-side
-#   Hip pitch (1:1): 18.0 Nm
+#   Hip pitch (1:1): 28.0 Nm
 #   Hip roll  (1:1): 18.0 Nm
-JOINT_TORQUE_LIMIT_NM: Tuple[float, float, float] = (34.5, 18.0, 18.0)
+JOINT_TORQUE_LIMIT_NM: Tuple[float, float, float] = (34.5, 28.0, 18.0)
 JOINT_GEAR_RATIOS: Tuple[float, float, float] = (3.0, 1.0, 1.0)
 # Real-hardware-safe pure MIT PD gains (joint-side Nm/rad and Nm/(rad/s), V_ref = 0):
-#   Knee (3:1):  joint Kp=108, Kd=4.0  <=> STM32 motor-side MOTOR1_MIT_KP=12.0, MOTOR1_MIT_KD=0.44
+#   Knee (3:1):  joint Kp=175.5, Kd=4.95  <=> STM32 motor-side MOTOR1_MIT_KP=19.5, MOTOR1_MIT_KD=0.55
 #   Thigh (1:1): joint Kp=90,  Kd=4.0  <=> STM32 motor-side MOTOR2_MIT_KP=90.0, MOTOR2_MIT_KD=4.0
 #   Hip (1:1):   joint Kp=90,  Kd=4.0  <=> STM32 motor-side MOTOR3_MIT_KP=90.0, MOTOR3_MIT_KD=4.0
-DEFAULT_MIT_KP: Tuple[float, float, float] = (108.0, 90.0, 90.0)
-DEFAULT_MIT_KD: Tuple[float, float, float] = (4.0, 4.0, 4.0)
+DEFAULT_MIT_KP: Tuple[float, float, float] = (175.5, 90.0, 90.0)
+DEFAULT_MIT_KD: Tuple[float, float, float] = (4.95, 4.0, 4.0)
 # Soft-damping passive descent gains (joint-side Nm/(rad/s)):
 #   Knee (3:1):  joint Kd=6.3  <=> STM32 motor-side Kd_damp=0.70
 #   Thigh (1:1): joint Kd=4.5  <=> STM32 motor-side Kd_damp=4.50
@@ -275,6 +275,7 @@ def build_mjcf_from_urdf(
     urdf_path: str = DEFAULT_URDF_PATH,
     cache_dir: Path = DEFAULT_CACHE_DIR,
     geom: RightRearLegGeometry = RightRearLegGeometry(),
+    foot_model: str = "mesh",
 ) -> Path:
     """Convert DogH7 robot.urdf into a clean physics-ready MuJoCo MJCF file."""
     src_urdf = Path(urdf_path).expanduser().resolve()
@@ -567,11 +568,11 @@ def build_mjcf_from_urdf(
                 },
             )
 
-        # Exact spherical foot ground contact geom + site on each foot link.
+        # Keep the kinematic site at the nominal center even for a CAD contact mesh.
         if link_name in FOOT_LINK_TO_LEG:
             leg = FOOT_LINK_TO_LEG[link_name]
             spec = LEG_SPECS[leg]
-            # Exact foot sphere center in base_link at URDF q=0:
+            # Nominal foot center in base_link at URDF q=0:
             p_foot_base = np.array(
                 [
                     spec.hip2_x_m + geom.calf_dx0_m,
@@ -583,22 +584,41 @@ def build_mjcf_from_urdf(
             t_foot_inv = np.linalg.inv(t_in_base[link_name])
             p_foot_local = (t_foot_inv[:3, :3] @ p_foot_base) + t_foot_inv[:3, 3]
             fpos = f"{p_foot_local[0]:.7f} {p_foot_local[1]:.7f} {p_foot_local[2]:.7f}"
-            ET.SubElement(
-                body_el,
-                "geom",
-                {
-                    "name": f"foot_col_{leg.lower()}",
-                    "type": "sphere",
-                    "pos": fpos,
-                    "size": f"{geom.foot_radius_m:.6f}",
-                    "friction": "1.0 0.005 0.0001",
-                    "solref": "0.015 1.0",
-                    "rgba": "0.15 0.15 0.15 0.9",
-                    "contype": "1",
-                    "conaffinity": "1",
-                    "group": "1",
-                },
-            )
+            contact = {
+                "name": f"foot_col_{leg.lower()}",
+                "friction": "1.0 0.005 0.0001",
+                "solref": "0.015 1.0",
+                "contype": "1",
+                "conaffinity": "1",
+                "group": "1",
+            }
+            if foot_model == "sphere":
+                contact.update(type="sphere", pos=fpos, size=f"{geom.foot_radius_m:.6f}",
+                               rgba="0.15 0.15 0.15 0.9")
+            elif foot_model == "mesh":
+                collision = link_el.find("collision/geometry/mesh")
+                if collision is None:
+                    # The supplied left-front link has only a visual mesh.
+                    visual = body_el.find(f"geom[@name='{bname}_vis_0']")
+                    if visual is None:
+                        raise ValueError(f"{link_name} 缺少足垫网格")
+                    contact.update({k: visual.attrib[k] for k in ("mesh", "pos", "quat")})
+                else:
+                    path = (src_dir / collision.attrib["filename"]).resolve()
+                    scale = collision.attrib.get("scale", "1 1 1")
+                    mesh_name = f"pad_{leg.lower()}"
+                    mesh_assets[mesh_name] = (str(path), scale)
+                    origin = link_el.find("collision/origin")
+                    if origin is not None:
+                        contact["pos"] = origin.attrib.get("xyz", "0 0 0")
+                        rpy = map(float, origin.attrib.get("rpy", "0 0 0").split())
+                        quat = _matrix_to_quat_wxyz(_rpy_to_matrix(*rpy))
+                        contact["quat"] = " ".join(map(str, quat))
+                    contact["mesh"] = mesh_name
+                contact.update(type="mesh", rgba="0 0 0 0")
+            else:
+                raise ValueError(f"未知足垫模型 {foot_model}")
+            ET.SubElement(body_el, "geom", contact)
             ET.SubElement(
                 body_el,
                 "site",
@@ -625,10 +645,21 @@ def build_mjcf_from_urdf(
     ET.SubElement(sensors, "accelerometer", {"name": "imu_acc", "site": "imu_site"})
     ET.SubElement(sensors, "framelinvel", {"name": "base_linvel", "objtype": "site", "objname": "imu_site"})
 
-    xml_path = cache_dir / "dogh7_sim.xml"
+    xml_path = cache_dir / f"dogh7_{foot_model}.xml"
     ET.indent(mj, space="  ")
     ET.ElementTree(mj).write(xml_path, encoding="utf-8", xml_declaration=True)
     return xml_path
+
+
+def directional_friction(vx: float, vy: float, weak: float, ratio: float) -> float:
+    """Body-frame pad slip. Backward/right slip corresponds to forward/left push."""
+    # Blend by squared direction cosines. Smooth the sign over 10 mm/s to
+    # avoid switching the coefficient on every step near static contact.
+    speed_sq = vx * vx + vy * vy
+    if speed_sq < 1e-16:
+        return weak * (1.0 + ratio) / 2.0
+    direction = (vx * vx * math.tanh(vx / 0.01) + vy * vy * math.tanh(vy / 0.01)) / speed_sq
+    return weak * (1.0 + 0.5 * (ratio - 1.0) * (1.0 + direction))
 
 
 class DogH7MuJoCoSim:
@@ -637,17 +668,29 @@ class DogH7MuJoCoSim:
     def __init__(
         self,
         urdf_path: str = DEFAULT_URDF_PATH,
-        config: OmniGaitConfig = OmniGaitConfig(),
+        config: Optional[OmniGaitConfig] = None,
         mit_kp: Tuple[float, float, float] = DEFAULT_MIT_KP,
         mit_kd: Tuple[float, float, float] = DEFAULT_MIT_KD,
         ctrl_hz: float = 100.0,
         imu_delay_ms: float = 6.0,
+        friction: float = 1.0,
+        foot_model: str = "mesh",
+        grip_ratio: float = 3.0,
     ) -> None:
         self.geom = RightRearLegGeometry()
-        self.xml_path = build_mjcf_from_urdf(urdf_path=urdf_path, geom=self.geom)
+        if not math.isfinite(grip_ratio) or grip_ratio < 1.0:
+            raise ValueError("强弱摩擦比必须为有限数且至少为 1")
+        self.grip_ratio = grip_ratio
+        self.foot_model = foot_model
+        self.xml_path = build_mjcf_from_urdf(urdf_path=urdf_path, geom=self.geom, foot_model=foot_model)
         self.model = mujoco.MjModel.from_xml_path(str(self.xml_path))
+        self.base_id = self.model.body("base_link").id
+        self.floor_id = self.model.geom("floor").id
+        self.foot_ids = {self.model.geom(f"foot_col_{leg.lower()}").id for leg in LEG_ORDER}
+        self.set_friction(friction)
         self.data = mujoco.MjData(self.model)
-        self.controller = OmniGaitController(config=config, geom=self.geom)
+        self._contact_jac = np.zeros((3, self.model.nv))
+        self.controller = OmniGaitController(config=config or OmniGaitConfig.usb_defaults(), geom=self.geom)
         self.mit_kp = mit_kp
         self.mit_kd = mit_kd
         dt = float(self.model.opt.timestep)
@@ -693,6 +736,48 @@ class DogH7MuJoCoSim:
             for leg in LEG_ORDER
         }
         self.reset()
+
+    def set_friction(self, friction: float) -> None:
+        if not math.isfinite(friction) or friction <= 0:
+            raise ValueError("摩擦系数必须为有限正数")
+        self.friction = friction
+        # MuJoCo takes the maximum for equal-priority geoms.
+        for geom_id in self.foot_ids | {self.floor_id}:
+            self.model.geom_friction[geom_id, 0] = friction
+
+    def _step_physics(self) -> None:
+        if self.grip_ratio == 1.0:
+            mujoco.mj_step(self.model, self.data)
+            return
+        model, data = self.model, self.data
+        mujoco.mj_step1(model, data)
+        # Resolve the ground velocity in the horizontal heading frame, even
+        # while the body rolls and pitches. The floor is fixed.
+        forward = data.xmat[self.base_id].reshape(3, 3)[:2, 0]
+        length = np.linalg.norm(forward)
+        if length < 1e-8:
+            forward = np.array([1.0, 0.0])
+        else:
+            forward = forward / length
+        changed = False
+        for contact in data.contact:
+            if contact.geom1 != self.floor_id or contact.geom2 not in self.foot_ids:
+                continue
+            body = model.geom_bodyid[contact.geom2]
+            mujoco.mj_jac(model, data, self._contact_jac, None, contact.pos, body)
+            vx, vy = (self._contact_jac @ data.qvel)[:2]
+            longitudinal = forward[0] * vx + forward[1] * vy
+            lateral = forward[0] * vy - forward[1] * vx
+            mu = directional_friction(longitudinal, lateral, self.friction, self.grip_ratio)
+            contact.friction[:2] = mu
+            changed = True
+        if changed:
+            # step1 already built the friction pyramid. Refresh its Jacobian and
+            # velocity terms so the new coefficients affect this very step.
+            mujoco.mj_makeConstraint(model, data)
+            mujoco.mj_projectConstraint(model, data)
+            mujoco.mj_referenceConstraint(model, data)
+        mujoco.mj_step2(model, data)
 
     def _sensor_adr(self, name: str) -> int:
         sid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SENSOR, name)
@@ -867,7 +952,7 @@ class DogH7MuJoCoSim:
                         max_other_motor_nm = max(max_other_motor_nm, motor_nm)
                         max_other_motor_vel = max(max_other_motor_vel, motor_vel)
 
-        mujoco.mj_step(self.model, self.data)
+        self._step_physics()
         stats = {
             "base_x": float(self.data.qpos[0]),
             "base_y": float(self.data.qpos[1]),
@@ -925,7 +1010,7 @@ def run_headless(sim: DogH7MuJoCoSim, args: argparse.Namespace) -> int:
     last_label = ""
     seg_samples: Dict[str, List[Tuple[float, float, float]]] = {}
 
-    print(f"[MuJoCo Headless] 模型: {sim.xml_path}")
+    print(f"[MuJoCo Headless] 模型: {sim.xml_path} | 足垫={sim.foot_model} | μ={sim.friction:g}～{sim.friction * sim.grip_ratio:g} | 低摩擦轨迹={sim.controller.cfg.low_friction}")
     print(
         f"[MuJoCo Headless] 实机对标: 控制={sim.ctrl_hz:.0f} Hz | IMU延迟={sim.imu_delay_ms:.0f} ms | "
         f"T={sim.controller.cfg.trot_period_s:.2f} s | 抬脚={sim.controller.cfg.step_height_m*1000:.0f} mm | "
@@ -976,11 +1061,11 @@ def run_headless(sim: DogH7MuJoCoSim, args: argparse.Namespace) -> int:
         print(f"  {label:46s} => 实测均值 vx={avg_vx:+.3f} m/s, vy={avg_vy:+.3f} m/s, wz={avg_wz:+.3f} rad/s")
 
     knee_lim_nm = JOINT_TORQUE_LIMIT_NM[0] / JOINT_GEAR_RATIOS[0]
-    other_lim_nm = JOINT_TORQUE_LIMIT_NM[1] / JOINT_GEAR_RATIOS[1]
+    other_lim_nm = min(JOINT_TORQUE_LIMIT_NM[1:])
     print(
         f"  姿态峰值: max|roll|={max_roll_deg:.2f}°, max|pitch|={max_pitch_deg:.2f}°, min_z={min_z:.3f} m\n"
         f"  电机侧峰值扭矩: 膝(A/D/a/d)={peak_knee_nm:.2f} / {knee_lim_nm:.2f} Nm | 大腿&髋(其余)={peak_other_nm:.2f} / {other_lim_nm:.2f} Nm\n"
-        f"  电机侧峰值转速: 膝(A/D/a/d)={peak_knee_vel:.2f} / 10.00 rad/s | 大腿&髋(其余)={peak_other_vel:.2f} / 10.00 rad/s"
+        f"  电机侧峰值转速: 膝(A/D/a/d)={peak_knee_vel:.2f} / 9.00 rad/s | 大腿&髋(其余)={peak_other_vel:.2f} / 3.00 rad/s"
     )
     survived = (
         (min_z > 0.18)
@@ -988,9 +1073,10 @@ def run_headless(sim: DogH7MuJoCoSim, args: argparse.Namespace) -> int:
         and (max_pitch_deg < 10.0)
         and (peak_knee_nm < knee_lim_nm * 0.85)
         and (peak_other_nm < other_lim_nm * 0.80)
-        and (peak_knee_vel < 9.5)
+        and (peak_knee_vel <= 9.0)
+        and (peak_other_vel <= 3.0)
     )
-    print(f"  实机安全判定: {'PASS (全指标处于实机安全余量内)' if survived else 'WARN (有指标接近实机限值)'}")
+    print(f"  仿真指标检查: {'PASS (通过当前仿真阈值)' if survived else 'WARN (有指标接近实机限值)'}")
     return 0 if survived else 1
 
 
@@ -1431,6 +1517,14 @@ def run_viewer(sim: DogH7MuJoCoSim, args: argparse.Namespace) -> int:
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="DogH7 MuJoCo 全向运动物理仿真")
+    p.add_argument("--foot-model", choices=["mesh", "sphere"], default="mesh", help="足垫接触形状，默认 CAD 网格")
+    p.add_argument("--grip-ratio", type=float, default=None, help="强弱方向摩擦系数比，1 为各向同性")
+    p.add_argument("--friction", type=float, default=None, help="弱方向滑动摩擦系数（方向摩擦默认 0.15）")
+    p.add_argument("--compare-slip", action="store_true", help="对比两种步态在四个方向的接触点滑移，默认测试 1.0 / 0.25 / 0.15 / 0.08")
+    leveling = p.add_mutually_exclusive_group()
+    leveling.add_argument("--level-experiment", action="store_true", help="仅仿真启用后退和左移调平试验")
+    leveling.add_argument("--compare-leveling", action="store_true", help="输出当前版与调平试验的四向对比 CSV")
+    p.add_argument("--flat-stance", action="store_true", help="前后腿等高，保留平均高度（默认 245 mm），可与调平试验组合")
     p.add_argument("--urdf", default=DEFAULT_URDF_PATH, help="robot.urdf 路径")
     p.add_argument("--demo", action="store_true", help="运行自动全向运动演示序列（前进/横移/自转/斜行/后退）")
     p.add_argument("--drop-compare", action="store_true", help="循环对比演示：硬断电砸地 vs 柔顺阻尼缓降")
@@ -1443,7 +1537,13 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--always-trot", action="store_true", help="零速度时保持原地踏步")
     p.add_argument("--stand-height", type=float, default=OmniGaitConfig.stand_height_m, help="站立高度 (m，默认 %(default).3f)")
     p.add_argument("--walk-height", type=float, default=OmniGaitConfig.walk_height_m, help="行走标称高度 (m，默认 %(default).3f)")
-    p.add_argument("--step-height", type=float, default=OmniGaitConfig.step_height_m, help="足端离地高度 (m，默认 %(default).3f)")
+    profiles = p.add_mutually_exclusive_group()
+    profiles.add_argument("--slick-floor", action="store_true", help="低抓地力地面，前进和左移采用短抬脚及延长支撑")
+    profiles.add_argument("--low-friction", action="store_true", help="启用低摩擦模式，优化前进和左移")
+    profiles.add_argument("--support-low-friction", action="store_true", help="使用上一版支撑补偿模式")
+    profiles.add_argument("--previous-low-friction", action="store_true", help="使用上一版方向优化模式")
+    profiles.add_argument("--legacy-low-friction", action="store_true", help="使用初版低摩擦模式")
+    p.add_argument("--step-height", type=float, default=None, help="抬脚高度 m（常规 0.028，低摩擦 0.026）")
     p.add_argument("--trot-period", type=float, default=OmniGaitConfig.trot_period_s, help="行走步态周期 (s，默认 %(default).2f)")
     p.add_argument("--duty-factor", type=float, default=OmniGaitConfig.duty_factor, help="支撑相占比（默认 %(default).2f）")
     p.add_argument("--ctrl-hz", type=float, default=100.0, help="步态控制指令刷新频率 (Hz，对标 USB 100Hz)")
@@ -1453,20 +1553,62 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    cfg = OmniGaitConfig(
+    if args.flat_stance and (args.compare_slip or args.drop_compare):
+        raise SystemExit("等高试验请单独运行或配合 --compare-leveling")
+    if args.level_experiment or args.compare_leveling:
+        if not args.slick_floor or args.no_imu or args.compare_slip or args.drop_compare:
+            raise SystemExit("调平试验需要 --slick-floor 和 IMU 闭环，请单独运行")
+        if args.compare_leveling and args.foot_model != "mesh":
+            raise SystemExit("调平对比需要 CAD 足垫网格")
+    args.low_friction = args.slick_floor or args.low_friction or args.support_low_friction or args.previous_low_friction or args.legacy_low_friction
+    if args.step_height is None:
+        args.step_height = OmniGaitConfig.default_step_height(args.low_friction)
+    cfg = OmniGaitConfig.usb_defaults(
         stand_height_m=args.stand_height,
         walk_height_m=args.walk_height,
         step_height_m=args.step_height,
+        low_friction=args.low_friction,
+        directional_compensation=not args.legacy_low_friction,
+        support_compensation=not args.previous_low_friction,
+        startup_compensation=not args.support_low_friction,
+        slick_floor=args.slick_floor,
         trot_period_s=args.trot_period,
         duty_factor=args.duty_factor,
         imu_enabled=not args.no_imu,
     )
+    if args.slick_floor and args.friction is None:
+        args.friction = 0.04
+    if args.grip_ratio is None:
+        args.grip_ratio = max(1.0, 0.45 / args.friction) if args.slick_floor and args.friction > 0 else 3.0
+    if args.friction is None and not args.compare_slip:
+        args.friction = 0.15 if args.low_friction or args.grip_ratio > 1 else 1.0
+    if args.friction is not None and (not math.isfinite(args.friction) or args.friction <= 0):
+        raise SystemExit("摩擦系数必须为有限正数")
+    if not math.isfinite(args.grip_ratio) or args.grip_ratio < 1.0:
+        raise SystemExit("强弱摩擦比必须为有限数且至少为 1")
+    if args.flat_stance and not args.compare_leveling:
+        from tools.sim_leveling import flat_config
+        cfg = flat_config(cfg)
     sim = DogH7MuJoCoSim(
         urdf_path=args.urdf,
         config=cfg,
         ctrl_hz=args.ctrl_hz,
         imu_delay_ms=args.imu_delay_ms,
+        friction=args.friction if args.friction is not None else 1.0,
+        grip_ratio=args.grip_ratio,
+        foot_model=args.foot_model,
     )
+    if args.compare_leveling:
+        from tools.sim_leveling import compare_leveling
+        return compare_leveling(sim, args.duration, flat_stance=args.flat_stance)
+    if args.level_experiment:
+        from tools.sim_leveling import FlatLevelingController, LevelingExperiment
+        controller = FlatLevelingController if args.flat_stance else LevelingExperiment
+        sim.controller = controller(cfg, sim.geom)
+        sim.reset()
+    if args.compare_slip:
+        from tools.slip_benchmark import compare_slip
+        return compare_slip(sim, args.friction, args.duration)
     if args.drop_compare and args.headless:
         return run_drop_compare_headless(sim)
     if args.headless:

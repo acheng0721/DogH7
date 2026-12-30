@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the host omnidirectional gait tool with real-time IMU fusion (tools/usb_dog_omni.py)."""
 import csv
+import math
 import os
 from pathlib import Path
 import pty
@@ -19,6 +20,7 @@ if str(ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(ROOT / "tools"))
 
 import usb_dog_omni
+from omni_gait_controller import FlatLevelingController, TileController
 from usb_motor import AXES
 
 
@@ -46,7 +48,8 @@ class UsbDogOmniToolTest(unittest.TestCase):
 
     def test_rear_height_during_stand_and_trot(self) -> None:
         for options, front_height, rear_height in [
-            ([], 0.240, 0.250),
+            ([], 0.245, 0.245),
+            (["--slick-floor"], 0.245, 0.245),
             (["--stand-height", "0.285", "--rear-height-offset-mm", "8", "--walk-height", "0.293"], 0.285, 0.293),
             (["--stand-height", "0.240", "--rear-height-offset-mm", "15"], 0.240, 0.255),
         ]:
@@ -61,6 +64,90 @@ class UsbDogOmniToolTest(unittest.TestCase):
                 for front, rear in [("FL", "RR"), ("FR", "RL")]:
                     self.assertAlmostEqual(out.foot_pos_base[front][2] - out.foot_pos_base[rear][2],
                                            rear_height - front_height)
+
+    def test_flat_leveling_direction_and_transition(self):
+        args = usb_dog_omni.build_arg_parser().parse_args(["--slick-floor"])
+        cfg = usb_dog_omni.build_omni_config(args)
+        imu = usb_dog_omni.ImuState()
+        for vx, vy, adjusted in [(0.145, 0, False), (0, -0.12, False),
+                                 (-0.16, 0, True), (0, 0.12, True)]:
+            cmd = usb_dog_omni.OmniVelocityCmd(vx, vy)
+            base = usb_dog_omni.OmniGaitController(cfg)
+            ctrl = usb_dog_omni.build_controller(cfg)
+            self.assertIsInstance(ctrl, TileController)
+            for _ in range(160):
+                normal = base.step(0.01, cmd, imu)
+                trial = ctrl.step(0.01, cmd, imu)
+                if not adjusted:
+                    self.assertEqual(trial, normal)
+            if adjusted:
+                self.assertNotEqual(trial.foot_pos_base, normal.foot_pos_base)
+
+        # A direct left-to-forward switch must not discard the full swing
+        # correction in a single 10 ms tick, regardless of the swing phase.
+        from copy import deepcopy
+        for _ in range(80):
+            ctrl.step(0.01, cmd, imu)
+            switched = deepcopy(ctrl).step(0.01, usb_dog_omni.OmniVelocityCmd(0.145), imu)
+            for velocity in switched.joint_vel_rad_s.values():
+                self.assertLess(abs(velocity[0]) * 3, 10.0)
+
+    def test_tile_host_matches_previous_forward_and_right(self):
+        parser = usb_dog_omni.build_arg_parser()
+        cfg = usb_dog_omni.build_omni_config(parser.parse_args(["--slick-floor"]))
+        ctrl = usb_dog_omni.build_controller(cfg)
+        previous = FlatLevelingController(cfg)
+        for vx, vy in [(0.145, 0), (0, -0.12)]:
+            for i in range(400):
+                cmd = usb_dog_omni.OmniVelocityCmd(vx, vy) if i < 300 else usb_dog_omni.OmniVelocityCmd()
+                imu = usb_dog_omni.ImuState(.02 * math.sin(i * .08), -.01, .02, .1, -.06, .03)
+                self.assertEqual(ctrl.step(.01, cmd, imu), previous.step(.01, cmd, imu))
+        for options in ([], ["--low-friction"]):
+            cfg = usb_dog_omni.build_omni_config(parser.parse_args(options))
+            self.assertIs(type(usb_dog_omni.build_controller(cfg)), usb_dog_omni.OmniGaitController)
+
+    def test_tile_host_blends_direct_key_changes_and_holds_last_swing(self):
+        args = usb_dog_omni.build_arg_parser().parse_args(["--interactive", "--slick-floor"])
+        cfg = usb_dog_omni.build_omni_config(args)
+        ctrl = usb_dog_omni.build_controller(cfg)
+        imu = usb_dog_omni.ImuState(.01, -.008)
+        for vx, vy, duty in [(-.16, 0, .575), (0, .12, .49), (.145, 0, .52),
+                             (0, .12, .49), (-.16, 0, .575), (.145, 0, .52)]:
+            for _ in range(160):
+                out = ctrl.step(.01, usb_dog_omni.OmniVelocityCmd(vx, vy), imu)
+                for vel in out.joint_vel_rad_s.values():
+                    self.assertLess(abs(vel[0]) * 3, 9.)
+            self.assertAlmostEqual(ctrl.cfg.duty_factor, duty)
+            self.assertEqual(cfg.duty_factor, .52)
+            if vx > 0:
+                self.assertEqual((ctrl.back_weight, ctrl.left_weight), (0., 0.))
+        for _ in range(160):
+            ctrl.step(.01, usb_dog_omni.OmniVelocityCmd(-.16), imu)
+        for _ in range(100):
+            ctrl.step(.01, usb_dog_omni.OmniVelocityCmd(), imu)
+            if ctrl.trotting:
+                self.assertEqual(ctrl.cfg.duty_factor, .575)
+        self.assertFalse(ctrl.trotting)
+        self.assertEqual(ctrl.cfg.duty_factor, .52)
+
+    def test_tile_turn_exit_only_eases_backward_and_left(self):
+        args = usb_dog_omni.build_arg_parser().parse_args(["--slick-floor"])
+        cfg = usb_dog_omni.build_omni_config(args)
+        imu = usb_dog_omni.ImuState()
+        turn = usb_dog_omni.OmniVelocityCmd(0, 0, .45)
+        for vx, vy in ((-.16, 0), (0, .12), (.145, 0)):
+            ctrl = usb_dog_omni.build_controller(cfg)
+            previous = FlatLevelingController(cfg)
+            for _ in range(100):
+                self.assertEqual(ctrl.step(.01, turn, imu), previous.step(.01, turn, imu))
+            cmd = usb_dog_omni.OmniVelocityCmd(vx, vy)
+            for i in range(100):
+                out = ctrl.step(.01, cmd, imu)
+                if vx > 0:
+                    self.assertEqual(out, previous.step(.01, cmd, imu))
+                elif i == 0:
+                    self.assertEqual((out.cmd_smoothed.vx_m_s, out.cmd_smoothed.vy_m_s), (0., 0.))
+            self.assertEqual(out.cmd_smoothed, cmd)
 
     def test_straight_trot_left_right_symmetry(self):
         args = usb_dog_omni.build_arg_parser().parse_args([])
@@ -117,7 +204,7 @@ class UsbDogOmniToolTest(unittest.TestCase):
 
     def test_stand_respects_knee_reserve_before_walking(self) -> None:
         for option, value, axis in [("--stand-height", "0.305", "A"),
-                                    ("--rear-height-offset-mm", "65", "a")]:
+                                    ("--rear-height-offset-mm", "60", "a")]:
             with self.subTest(option=option):
                 proc = subprocess.run(
                     [sys.executable, "-B", str(ROOT / "tools/usb_dog_omni.py"),
@@ -135,8 +222,8 @@ class UsbDogOmniToolTest(unittest.TestCase):
             check=False,
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
-        self.assertIn("前/后站高=240/250mm", proc.stdout)
-        self.assertIn("行走标称高度 250 mm", proc.stdout)
+        self.assertIn("前/后站高=245/245mm", proc.stdout)
+        self.assertIn("行走标称高度 245 mm", proc.stdout)
         self.assertNotIn("全向日志", proc.stdout)
         self.assertIn("离线限位校验通过", proc.stdout)
         self.assertIn("膝(A/D/a/d) ≤ 11.5 Nm", proc.stdout)

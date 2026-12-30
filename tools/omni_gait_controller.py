@@ -19,7 +19,7 @@ Coordinate convention (matching robot.urdf, Z-up, X-forward, Y-left):
       hip_pitch (B/E/b/e, 1:1): [-90,   0] deg (0 = thigh vertical down, <0 = knee backward)
       hip_roll  (C/F/c/f, 1:1): [-90, +90] deg (0 = vertical plane, >0 = abduct outward)
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from typing import Dict, Tuple
 
@@ -217,6 +217,32 @@ class OmniGaitConfig:
     rear_height_offset_m: float = 0.010  # Positive extends the rear legs relative to the front pair
     walk_height_m: float = 0.250       # Taller pair's nominal height during locomotion
     knee_reserve_deg: float = 6.0     # Planned extension margin above the knee lower limit
+    low_friction: bool = False
+    directional_compensation: bool = True
+    support_compensation: bool = True
+    startup_compensation: bool = True
+    slick_floor: bool = False
+
+    @classmethod
+    def usb_defaults(cls, **overrides):
+        """Use the keyboard controller's IMU gains in the simulator as well."""
+        return cls(roll_kp=0.35, pitch_kp=0.35, roll_kd=0.04, pitch_kd=0.04,
+                   yaw_kp=0.50, yaw_kd=0.08, imu_lpf_hz=12.0,
+                   max_attitude_dz_m=0.030, trot_vx_trim_m_s=0.0, **overrides)
+
+    @property
+    def fast_start_enabled(self) -> bool:
+        return (self.low_friction and self.directional_compensation
+                and self.support_compensation and self.startup_compensation)
+
+    @property
+    def attitude_rate_scale(self) -> float:
+        # Reduce the effect of delayed gyro feedback on slippery ground.
+        return 0.625 if self.low_friction else 1.0
+
+    @staticmethod
+    def default_step_height(low_friction: bool) -> float:
+        return 0.026 if low_friction else OmniGaitConfig.step_height_m
 
 
 @dataclass
@@ -246,6 +272,20 @@ def _ramp(current: float, target: float, rate: float, dt: float) -> float:
     if delta < -max_delta:
         return current - max_delta
     return target
+
+
+def _low_friction_swing(u: float, duty: float, weight: float = 0.0,
+                        extra_advance: float = 0.0) -> Tuple[float, float]:
+    """Shape the unloaded part of the swing without changing endpoint velocities."""
+    # The quartic bump and its derivative vanish at both ends. Advance the foot
+    # during swing so that it has more time to reverse before it takes load.
+    advance = 0.45 + (0.65 + extra_advance) * weight
+    sweep = _swing_sweep(u, duty) + advance * (4.0 * u * (1.0 - u)) ** 2
+    # Keep the peak clearance constant as the apex moves later in the swing.
+    bias = 0.20 + 0.15 * weight
+    normalization = 1.0 + 0.161 * bias * bias + 0.00001 * (1.0 - weight)
+    lift = math.sin(math.pi * u) ** 1.25 * (1.0 + bias * (2.0 * u - 1.0)) / normalization
+    return sweep, lift
 
 
 def _swing_lift(u: float) -> float:
@@ -318,6 +358,11 @@ class OmniGaitController:
     def nominal_stance_angles_deg(self) -> Dict[str, Tuple[float, float, float]]:
         return dict(self.nominal_joint_deg)
 
+    def _foot_offset(self, leg: str, duty: float, hy: float, dz_imu: float, lift: float,
+                     cmd: OmniVelocityCmd) -> Tuple[float, float, float]:
+        """Optional trajectory adjustment before the normal reach and joint checks."""
+        return 0.0, 0.0, 0.0
+
     def step(
         self,
         dt_s: float,
@@ -334,11 +379,26 @@ class OmniGaitController:
         vy_tgt = max(-self.cfg.max_vy_m_s, min(self.cfg.max_vy_m_s, cmd.vy_m_s))
         wz_tgt = max(-self.cfg.max_wz_rad_s, min(self.cfg.max_wz_rad_s, cmd.wz_rad_s))
 
+        # On a forward/left departure the slow lift ramp can leave the swing
+        # feet dragging. Only accelerate the first step, never a reversal.
+        start = (self.cfg.fast_start_enabled and (vx_tgt > 0.0 or vy_tgt > 0.0)
+                 and abs(wz_tgt) < 0.02)
+        starting = start and self._lift_scale < 1.0
+        accel_scale = 1.25 if starting else 1.0
         self.cmd_smooth = OmniVelocityCmd(
-            vx_m_s=_ramp(self.cmd_smooth.vx_m_s, vx_tgt, self.cfg.vx_accel_m_s2, dt),
-            vy_m_s=_ramp(self.cmd_smooth.vy_m_s, vy_tgt, self.cfg.vy_accel_m_s2, dt),
+            vx_m_s=_ramp(self.cmd_smooth.vx_m_s, vx_tgt, self.cfg.vx_accel_m_s2 * accel_scale, dt),
+            vy_m_s=_ramp(self.cmd_smooth.vy_m_s, vy_tgt, self.cfg.vy_accel_m_s2 * accel_scale, dt),
             wz_rad_s=_ramp(self.cmd_smooth.wz_rad_s, wz_tgt, self.cfg.wz_accel_rad_s2, dt),
         )
+
+        # Blend the profile using the ramped command. This also fades the
+        # compensation during a stop, a reversal or a deliberate turn.
+        weight = forward = left = 0.0
+        if self.cfg.low_friction and self.cfg.directional_compensation:
+            forward = max(0.0, self.cmd_smooth.vx_m_s) / WALK_X_M_S
+            left = max(0.0, self.cmd_smooth.vy_m_s) / WALK_Y_M_S
+            turn = abs(self.cmd_smooth.wz_rad_s) / TURN_RAD_S
+            weight = min(1.0, math.hypot(forward, left)) * max(0.0, 1.0 - turn)
 
         # Before the phase update, trotting still describes the previous tick.
         # Follow yaw through standstill and the first step, then hold that heading
@@ -348,7 +408,8 @@ class OmniGaitController:
             self.yaw_target_rad = _wrap_angle_rad(imu.yaw_rad)
         elif self.cfg.imu_enabled:
             yaw_err = _wrap_angle_rad(self.yaw_target_rad - imu.yaw_rad)
-            wz_corr = self.cfg.yaw_kp * yaw_err - self.cfg.yaw_kd * imu.gyro_z_rad_s
+            yaw_kp = self.cfg.yaw_kp * (1.0 + 0.60 * weight)
+            wz_corr = yaw_kp * yaw_err - self.cfg.yaw_kd * imu.gyro_z_rad_s
             wz_corr = max(-0.45, min(0.45, wz_corr))
         wz_eff = self.cmd_smooth.wz_rad_s + wz_corr
 
@@ -360,6 +421,9 @@ class OmniGaitController:
         )
         want_trot = always_trot or (speed_mag > self.cfg.cmd_deadband)
         if want_trot:
+            if not self.trotting and start:
+                # Begin near the first diagonal pair’s lift-off, with zero initial lift.
+                self.phase = min(0.05, max(0.0, self.cfg.duty_factor - 0.5) + 0.03)
             self.trotting = True
 
         prev_phase = self.phase
@@ -374,7 +438,8 @@ class OmniGaitController:
                     self.phase = 0.0
         ramp_rate = 1.0 / max(0.05, self.cfg.lift_ramp_s)
         if self.trotting and want_trot:
-            self._lift_scale = min(1.0, self._lift_scale + ramp_rate * dt)
+            lift_rate = max(ramp_rate, 1.0 / 0.45) if starting else ramp_rate
+            self._lift_scale = min(1.0, self._lift_scale + lift_rate * dt)
         elif not self.trotting:
             self._lift_scale = 0.0
 
@@ -388,8 +453,9 @@ class OmniGaitController:
 
         # IMU roll/pitch leveling angles (Route B closed-loop) with gentle first-order LPF.
         if self.cfg.imu_enabled:
-            roll_corr_raw = -(self.cfg.roll_kp * imu.roll_rad + self.cfg.roll_kd * imu.gyro_x_rad_s)
-            pitch_corr_raw = -(self.cfg.pitch_kp * imu.pitch_rad + self.cfg.pitch_kd * imu.gyro_y_rad_s)
+            rate_scale = self.cfg.attitude_rate_scale
+            roll_corr_raw = -(self.cfg.roll_kp * imu.roll_rad + rate_scale * self.cfg.roll_kd * imu.gyro_x_rad_s)
+            pitch_corr_raw = -(self.cfg.pitch_kp * imu.pitch_rad + rate_scale * self.cfg.pitch_kd * imu.gyro_y_rad_s)
         else:
             roll_corr_raw = 0.0
             pitch_corr_raw = 0.0
@@ -400,8 +466,30 @@ class OmniGaitController:
         roll_corr = self._roll_corr_filt
         pitch_corr = self._pitch_corr_filt
 
-        t_stance = self.cfg.trot_period_s * self.cfg.duty_factor
+        # Blend the stance duration and foot center continuously with the
+        # ramped command. Bound the combined correction for diagonal motion.
         duty = self.cfg.duty_factor
+        center_x = center_y = 0.0
+        stance_advance = 0.0
+        slick = self.cfg.slick_floor and self.cfg.fast_start_enabled
+        if self.cfg.support_compensation and weight > 0.0:
+            magnitude = math.hypot(forward, left)
+            forward_weight = weight * forward / magnitude
+            left_weight = weight * left / magnitude
+            left_duty = 0.040 if self.cfg.startup_compensation else 0.030
+            if slick:
+                left_duty = 0.055
+            forward_duty = 0.04 if slick else 0.025
+            extra_duty = forward_duty * forward_weight + left_duty * left_weight
+            duty += min(extra_duty, max(0.0, 0.90 - duty))
+            center_x = -(0.007 if slick else 0.003) * forward_weight
+            if slick:
+                # Shift the sweep toward early stance while retaining the
+                # endpoint positions and both endpoint velocities.
+                stance_advance = 0.08 * forward_weight
+            left_shift = 0.012 if self.cfg.startup_compensation else 0.010
+            center_y = -(0.014 if slick else left_shift) * left_weight
+        t_stance = self.cfg.trot_period_s * duty
         swing_frac = 1.0 - duty
 
         joint_deg: Dict[str, Tuple[float, float, float]] = {}
@@ -437,23 +525,35 @@ class OmniGaitController:
                 if leg_phase < duty:
                     # Stance phase: sweep foot backward from +h to -h at ground level.
                     u = leg_phase / duty
-                    dx = hx * (1.0 - 2.0 * u)
+                    dx = hx * (1.0 - 2.0 * u - stance_advance * (4.0 * u * (1.0 - u)) ** 2)
                     dy = hy * (1.0 - 2.0 * u)
                     dz = dz_imu - (self.cfg.stance_sink_m * self._lift_scale) * math.sin(math.pi * u)
                     stance_flag = True
                 else:
                     u = (leg_phase - duty) / swing_frac
-                    sweep = _swing_sweep(u, duty)
+                    if self.cfg.low_friction:
+                        sweep, lift = _low_friction_swing(u, duty, weight, 0.10 if slick else 0.0)
+                    else:
+                        sweep, lift = _swing_sweep(u, duty), _swing_lift(u)
                     dx = max(-self.cfg.max_step_x_m, min(self.cfg.max_step_x_m, hx * sweep))
                     dy = max(-self.cfg.max_step_y_m, min(self.cfg.max_step_y_m, hy * sweep))
-                    eff_step_h = self.cfg.step_height_m * self._lift_scale
+                    # Reduce swing height only in the weak directions. Keep the
+                    # original clearance for reverse, right and in-place turns.
+                    clearance = self.cfg.step_height_m * (1.0 - weight / 13.0) if slick else self.cfg.step_height_m
+                    eff_step_h = clearance * self._lift_scale
                     # Match stance leveling at both ends, taper to 35% at the apex.
-                    lift = _swing_lift(u)
                     dz = eff_step_h * lift + (1.0 - 0.65 * lift) * dz_imu
                     stance_flag = False
 
-            fx = x0 + dx
-            fy = y0 + dy
+                offset_x, offset_y, offset_z = self._foot_offset(
+                    leg, duty, hy, dz_imu, 0.0 if stance_flag else lift, cmd
+                )
+                dx += offset_x
+                dy += offset_y
+                dz += offset_z
+
+            fx = x0 + dx + center_x
+            fy = y0 + dy + center_y
             # Keep horizontal placement and trim only excess downward reach before IK.
             depth_sq = self._reach_sq - (fx - spec.hip2_x_m)**2 - (fy - spec.hip1_y_m)**2
             fz = max(z0 - height_shift + dz, -math.sqrt(max(0.0, depth_sq)))
@@ -462,8 +562,8 @@ class OmniGaitController:
                 raw_angles = ik_leg_base(leg, fx, fy, fz, self.geom)
             except ValueError:
                 # Safe fallback if combined step + IMU adjustment approaches workspace boundary.
-                fx = x0 + 0.5 * dx
-                fy = y0 + 0.5 * dy
+                fx = x0 + 0.5 * dx + center_x
+                fy = y0 + 0.5 * dy + center_y
                 fz = max(-0.310, min(-0.150, fz))
                 raw_angles = ik_leg_base(leg, fx, fy, fz, self.geom)
 
@@ -508,3 +608,169 @@ class OmniGaitController:
             parts.append(f"{spec.axis_hip_roll}L{roll:.2f}")
         parts.append("Z")
         return "".join(parts)
+
+
+class FlatLevelingController(OmniGaitController):
+    """Support shifts tuned for the equal-height slick-floor gait."""
+    backward_shift = (0.001, -0.010, 0.05)
+    left_shift = (0.003, -0.0035, 0.10)
+    left_half_stride_m = 0.004
+    left_advance_reduction = (0.85, 0.12)
+
+    def _foot_offset(self, leg, duty, hy, dz_imu, lift, cmd):
+        # Use the ramped command throughout a reversal. Dropping the entire
+        # swing correction on the key press would create a large knee step.
+        if not self.cfg.imu_enabled:
+            return 0.0, 0.0, 0.0
+        vx, vy = self.cmd_smooth.vx_m_s, self.cmd_smooth.vy_m_s
+        turn_fade = max(0.0, 1.0 - abs(self.cmd_smooth.wz_rad_s) / 0.15)
+        if vx < 0 and vy <= 0:
+            lateral_fade = max(0.0, 1.0 - abs(vy) / WALK_Y_M_S)
+            scale = self._lift_scale * min(1.0, vx / BACKWARD_M_S) * turn_fade * lateral_fade
+            x, y, lead = self.backward_shift
+            wave = scale * math.sin(math.tau * (self.phase + lead))
+            return x * wave, y * wave, 0.0
+        if vy <= 0:
+            return 0.0, 0.0, 0.0
+
+        longitudinal_fade = max(0.0, 1.0 - abs(vx) / WALK_Y_M_S)
+        scale = self._lift_scale * min(1.0, vy / WALK_Y_M_S) * turn_fade * longitudinal_fade
+        x, y, lead = self.left_shift
+        wave = scale * math.sin(math.tau * (self.phase + lead))
+        dx, dy = x * wave, y * wave
+        # Compensate rearward drift while keeping the requested lateral velocity.
+        stride = self.left_half_stride_m * scale
+        # Ease lateral advance and reduce IMU-driven height changes on the
+        # unloaded diagonal. The bump and its derivative vanish at both ends.
+        phase = (self.phase + LEG_SPECS[leg].trot_phase_offset) % 1.0
+        if phase <= duty:
+            return dx + stride * (1.0 - 2.0 * phase / duty), dy, 0.0
+        u = (phase - duty) / (1.0 - duty)
+        dx += stride * _swing_sweep(u, duty)
+        bump = scale * (4.0 * u * (1.0 - u)) ** 2
+        if leg in ("FL", "RR"):
+            dz = -0.65 * bump * (1.0 - 0.65 * lift) * dz_imu
+            return dx, dy - self.left_advance_reduction[0] * bump * hy, dz
+        return dx, dy - self.left_advance_reduction[1] * bump * hy, 0.0
+
+
+@dataclass(frozen=True)
+class TileProfile:
+    shift_x_mm: float
+    shift_y_mm: float
+    phase: float
+    center_mm: float
+    lift_trim_mm: float
+    roll_gain_m_rad: float
+    duty: float
+    imu_alpha: float
+    advance: tuple = (0., 0.)
+    stride_mm: float = 0.
+    smoothing: float = 0.
+
+    @property
+    def shift(self):
+        return self.shift_x_mm / 1000, self.shift_y_mm / 1000, self.phase
+
+
+TILE_BACK = TileProfile(3.2, -10., .032, -4.65, 3.5, 1.02, .575, .55)
+TILE_LEFT = TileProfile(4.7, -3.1, .126, -1.64, .5, .72, .49, .50, (.86, .75), 2.45, .5)
+
+
+class TileController(FlatLevelingController):
+    """Equal-height slick-floor gait shared by the USB host and tile replay."""
+
+    def __init__(self, config: OmniGaitConfig, geom=DEFAULT_GEOM, *,
+                 back=TILE_BACK, left=TILE_LEFT):
+        # Duty varies during motion. Keep the caller's configuration unchanged.
+        super().__init__(replace(config), geom)
+        self.default_duty = config.duty_factor
+        self.back, self.left = back, left
+        self.reset()
+
+    def reset(self, initial_yaw_rad=0.0):
+        super().reset(initial_yaw_rad)
+        self.cfg.duty_factor = self.default_duty
+        self.back_weight = self.left_weight = 0.0
+        self.clear_leveling_history()
+
+    def clear_leveling_history(self):
+        self.mean_roll = 0.0
+        self.filtered = None
+
+    def _select_profile(self, dt, cmd, always_trot):
+        # Keep the last swing's duty and lift trim all the way to touchdown.
+        if (self.trotting and self.cfg.imu_enabled and not always_trot
+                and not (cmd.vx_m_s or cmd.vy_m_s or cmd.wz_rad_s)):
+            return
+        straight = self.cfg.imu_enabled and not cmd.wz_rad_s
+        back = float(straight and cmd.vx_m_s < 0 and not cmd.vy_m_s)
+        left = float(straight and cmd.vy_m_s > 0 and not cmd.vx_m_s)
+        if self.trotting:
+            # A live key change must not abruptly remap the active swing phase.
+            rate = 2.0 / self.cfg.trot_period_s
+            back = _ramp(self.back_weight, back, rate, dt)
+            # The existing yaw ramp fades lateral support in about 150 ms.
+            # Fade the left profile on the same time scale when entering a turn.
+            left = _ramp(self.left_weight, left, 3 * rate if cmd.wz_rad_s else rate, dt)
+        self.back_weight, self.left_weight = back, left
+        if self.default_duty == OmniGaitConfig.duty_factor:
+            self.cfg.duty_factor = (self.default_duty + back * (self.back.duty - self.default_duty)
+                                    + left * (self.left.duty - self.default_duty))
+        self.backward_shift = self.back.shift if back else super().backward_shift
+        self.left_shift = self.left.shift if left else super().left_shift
+        self.left_half_stride_m = self.left.stride_mm / 1000 if left else super().left_half_stride_m
+        self.left_advance_reduction = self.left.advance if left else super().left_advance_reduction
+
+    def step(self, dt_s, cmd, imu, always_trot=False):
+        self._select_profile(dt_s, cmd, always_trot)
+        # On a direct turn -> S/A switch avoid combining a large residual
+        # yaw sweep with a full translation. Keep the normal acceleration ramp.
+        if (self.cfg.imu_enabled and self.cmd_smooth.wz_rad_s and not cmd.wz_rad_s
+                and ((cmd.vx_m_s < 0 and not cmd.vy_m_s) or (cmd.vy_m_s > 0 and not cmd.vx_m_s))):
+            scale = max(0., 1 - abs(self.cmd_smooth.wz_rad_s) / TURN_RAD_S) ** 3
+            cmd = OmniVelocityCmd(cmd.vx_m_s * scale, cmd.vy_m_s * scale)
+        if not self.cfg.imu_enabled:
+            self.clear_leveling_history()
+        else:
+            if self.trotting and self.filtered and (self.back_weight or self.left_weight):
+                # Filter only leveling inputs, keeping yaw and raw telemetry intact.
+                alpha = (1 - self.back_weight * (1 - self.back.imu_alpha)
+                         - self.left_weight * (1 - self.left.imu_alpha))
+                imu = replace(imu, **{
+                    field: (1 - alpha) * getattr(self.filtered, field) + alpha * getattr(imu, field)
+                    for field in ("roll_rad", "pitch_rad", "gyro_x_rad_s", "gyro_y_rad_s")
+                })
+            self.filtered = imu
+            self.mean_roll += min(1., dt_s / .45) * (imu.roll_rad - self.mean_roll)
+        return super().step(dt_s, cmd, imu, always_trot)
+
+    def _foot_offset(self, leg, duty, hy, dz_imu, lift, cmd):
+        x, y, z = super()._foot_offset(leg, duty, hy, dz_imu, lift, cmd)
+        if not self.cfg.imu_enabled or not (self.back_weight or self.left_weight):
+            return x, y, z
+        vx, vy = self.cmd_smooth.vx_m_s, self.cmd_smooth.vy_m_s
+        if vx < 0 and vy > 0:
+            # During S <-> A the parent only evaluates the leftward shift.
+            # Fade the backward shift with the ramped lateral velocity as well.
+            dx, dy, lead = self.backward_shift
+            wave = (self._lift_scale * min(1., vx / BACKWARD_M_S) * max(0., 1 - vy / WALK_Y_M_S)
+                    * max(0., 1 - abs(self.cmd_smooth.wz_rad_s) / .15)
+                    * math.sin(math.tau * (self.phase + lead)))
+            x += dx * wave
+            y += dy * wave
+        for p, weight, fraction in ((self.back, self.back_weight, vx / BACKWARD_M_S),
+                                    (self.left, self.left_weight, vy / WALK_Y_M_S)):
+            if not weight:
+                continue
+            scale = self._lift_scale * weight * max(0., min(1., fraction))
+            if leg in ("FR", "RL"):
+                z -= p.smoothing * scale * lift * (1 - .65 * lift) * dz_imu
+            # Keep backward lift trim through braking to avoid a last-step knee spike.
+            lift_scale = self._lift_scale * weight if p is self.back else scale
+            z -= p.lift_trim_mm * lift_scale * lift / 1000
+            y += p.center_mm * scale / 1000
+            if leg in ("RL", "RR"):
+                trim = max(-.006, min(.006, self.mean_roll * p.roll_gain_m_rad))
+                z -= self._lift_scale * weight * trim * LEG_SPECS[leg].side_sign * lift
+        return x, y, z

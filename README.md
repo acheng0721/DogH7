@@ -29,11 +29,11 @@
 
 **重上电后先发 `QZ` 核对角度。** 本机 12 轴固件在初始空闲阶段检查四膝一致的上电偏移。若触发补偿，查询会显示 `KNEE_BOOT`，仅当次上电有效。若仍然越界或读数与实际姿态不符，暂停起身，勿在站姿标零。详见[冷启动检查](docs/USB_MOTOR_CONTROL.md#冷启动时核对四膝角度)。
 
-全向控制采用低姿态，静站和行走均为前腿 240 mm、后腿 250 mm，名义前倾约 1.05°。起身从实测角度平滑过渡，起步时在 1.2 秒内逐渐增加抬脚高度，按空格收步回到同一站姿。松开方向键后会继续运动。
+全向控制默认静站和行走均为前后腿等高 245 mm。起身从实测角度平滑过渡，常规模式起步时在 1.2 秒内逐渐增加抬脚高度，按空格收步回到同一站姿。松开方向键后会继续运动。
 
-全向程序足端中心向后偏移 20 mm、向外偏移 5 mm，静站前膝约 +13.90°、后膝约 +9.30°。独立站立脚本仍为 285 mm。现有固件的上电偏移补偿未覆盖 240/250 mm 站姿，断电重启后先用 QZ 核对反馈，若越界则暂停起身。
+全向程序足端中心向后偏移 20 mm、向外偏移 5 mm，静站四膝目标约 +11.62°。独立站立脚本仍为 285 mm。现有固件的上电偏移补偿未覆盖 245 mm 站姿，断电重启后先用 QZ 核对反馈，若越界则暂停起身。
 
-键盘前进 0.145 m/s，后退 0.16 m/s，横移 0.12 m/s，转向 0.45 rad/s。步态周期 0.80 秒，支撑相占比 52%，抬脚高度 28 mm。追加 `--step-height 0.032` 可对照上一版 32 mm 抬脚高度。行走高度指前后两对腿中较高的一对。摆腿水平轨迹使用三次 Hermite 插值，起落脚时衔接支撑段的水平速度。要单独对比等高姿态，追加 `--rear-height-offset-mm 0 --walk-height 0.240`，平滑落脚仍生效。
+键盘前进 0.145 m/s，后退 0.16 m/s，横移 0.12 m/s，转向 0.45 rad/s。步态周期 0.80 秒，支撑相占比 52%，抬脚高度 28 mm。追加 `--step-height 0.032` 可对照上一版 32 mm 抬脚高度。行走高度指前后两对腿中较高的一对。摆腿水平轨迹使用三次 Hermite 插值，起落脚时衔接支撑段的水平速度。要对比前低后高姿态，追加 `--stand-height 0.240 --rear-height-offset-mm 10 --walk-height 0.250`。
 
 膝关节软件下限为 −25°。全向规划器根据每条腿的足端水平位置计算最大下探距离，膝角目标不低于 −19°，预留至少 6°。如果手动设置的站高或后腿偏移让静站膝角低于 −19°，程序会在连接设备前提示并退出。旧参数 `--stand-height 0.305` 会触发这项检查，去掉该参数即可使用新的默认高度。
 
@@ -45,7 +45,7 @@
 
 启用 IMU 时，每次从静站起步都会锁定当时的朝向。行走中自动纠偏，主动转向时更新目标。按空格后等四腿收步站稳，再开始下一段，程序会重新锁定朝向。直接从前进切换到后退且未站稳时沿用原目标。无需为改变朝向按 `0`，该键还会重置横滚和俯仰参考。日志中 `yaw_target_deg` 为目标航向，`yaw_correction_rad_s` 为自动纠偏角速度。
 
-确认已固定机身并准备好独立断电开关。用上面的全向命令启动，核对终端显示 `前/后站高=240/250mm`，等待 IMU 归零。两组对角腿分别是 FL 左前与 RR 右后、FR 右前与 RL 左后。IMU 会动态调平，实际高度差会随姿态变化。
+确认已固定机身并准备好独立断电开关。用上面的全向命令启动，核对终端显示 `前/后站高=245/245mm`，等待 IMU 归零。两组对角腿分别是 FL 左前与 RR 右后、FR 右前与 RL 左后。IMU 会动态调平，实际高度差会随姿态变化。
 
 确认动作正常后，按 `s` 短暂后退，按空格收步，站稳后再按 `w` 短暂前进，按空格收步。方向键松开不会自动停。若出现跛行、拖脚或失稳，立即停止测试，无需为凑齐数据继续行走。正常测试后按 Esc 退出。发生板端过扭矩保护时遵循第四节的缓降处理。
 
@@ -138,7 +138,8 @@ from tools.omni_gait_controller import OmniGaitConfig, OmniGaitController, OmniV
 from tools.usb_dog_stand import TwelveAxisReader, UsbCdcPort, send_twelve_axis_pd, validate_twelve_angles
 from tools.usb_dog_omni import build_tared_imu_state, joint_dict_to_twelve_tuple
 
-ctrl = OmniGaitController(OmniGaitConfig(trot_vx_trim_m_s=0.0))
+ctrl = OmniGaitController(OmniGaitConfig.usb_defaults(
+    stand_height_m=0.245, rear_height_offset_m=0.0, walk_height_m=0.245))
 # ...完成平滑站起与 IMU 零偏归零（直接参考 tools/usb_dog_omni.py 第 430~526 行）...
 
 # 100 Hz 主循环中：
@@ -175,3 +176,64 @@ send_twelve_axis_pd(link, angles_12)
 python3 -B -m unittest discover -s tests
 ./scripts/run_dog_omni.sh --demo --dry-run
 ```
+
+## 六、低摩擦步态仿真
+
+在上位机目录运行以下命令。需要 MuJoCo、NumPy 和 URDF 模型，模型路径可用 `--urdf` 指定。
+
+```bash
+./scripts/run_mujoco_sim.sh --compare-slip > build/slip_comparison.csv
+./scripts/run_mujoco_sim.sh --low-friction --headless --vx 0.145 --duration 6.4
+./scripts/run_dog_omni.sh --low-friction --demo --dry-run
+```
+
+批量对比输出常规步态（`base`）、上一版低摩擦步态（`low`）、方向优化步态（`optimized`）、支撑补偿步态（`support`）、起步优化步态（`startup`）和低抓地力步态（`slick`）。默认测试摩擦系数 1.0、0.25、0.15 和 0.08。每个方向先静站 0.8 秒，再行走 6.4 秒。可用 `--friction 0.15` 限定单档，或用 `--imu-delay-ms 20` 测试反馈延迟。单次方向摩擦仿真默认使用弱方向摩擦系数 0.15。
+
+`slip_mm` 是四脚接触点在法向力达到 5 N 时的切向速度积分之和，包含起步阶段。该指标计入足端转动，单位为毫米。`loaded_slip_mm_s` 按累计承重时间归一化。`vx_m_s`、`vy_m_s` 是整段行走的世界坐标平均速度。
+
+低摩擦模式使用 26 mm 抬脚高度，提前摆腿中段的水平运动，延后抬脚最高点，并将横滚和俯仰角速度反馈增益调整为默认值的 62.5%。上位机与仿真共用步态规划器。
+
+### 前进和左移优化
+
+仿真和上位机都使用 `--low-friction` 启用方向优化。低摩擦模式根据平滑后的速度指令调整摆腿轨迹，前进和左移时提前水平摆动、推迟抬脚最高点，增强航向保持。航向比例增益随指令从默认 0.50 平滑增加到 0.80，转向时逐渐退出补偿。后退和右移使用原低摩擦轨迹。在默认 0.80 秒周期下，前进支撑相从 52% 增至 54.5%，足端轨迹中心后移 3 mm。左移支撑相增至 56%，足端轨迹中心右移 12 mm。补偿随速度指令平滑变化，斜行时按方向混合，收步时回到原始站姿。
+
+前进和左移从静止起步时，初始步态相位为 0.05，抬脚渐增时间由 1.2 秒缩短至 0.45 秒。首步加速度上限提高 25%，随后恢复常规上限。行走中的换向沿用当前相位。
+
+可用 `--support-low-friction` 对比上一版支撑补偿，`--previous-low-friction` 运行早期方向优化，或用 `--legacy-low-friction` 运行初版低摩擦模式。
+
+```bash
+./scripts/run_mujoco_sim.sh --low-friction --headless --vy 0.12 --duration 6.4
+./scripts/run_dog_omni.sh --interactive --low-friction --dry-run
+```
+
+### 足垫形状与方向摩擦
+
+默认使用 `--foot-model mesh`。MuJoCo 根据 URDF 网格的凸包计算接触，保留足垫的弧面、宽度和安装方向。左前足缺少碰撞网格时采用同一连杆的外观网格。
+
+`--friction` 设置弱方向的摩擦系数，`--grip-ratio` 设置强弱比。默认 0.15 和 3 倍是用于复现方向差异的假设，需通过实测标定。接触点相对地面的滑动速度投影到机身水平坐标系。足端向后或向右滑时摩擦较弱，对应前进或左移时的推地动作。反方向摩擦较强。斜向滑动按各方向速度平方占比混合，接近零速时平滑过渡。该模型近似描述滑动摩擦，未模拟橡胶形变和静摩擦滞回。
+
+```bash
+./scripts/run_mujoco_sim.sh --compare-slip --friction 0.15 --grip-ratio 3 > build/pad_compare.csv
+./scripts/run_mujoco_sim.sh --foot-model sphere --grip-ratio 1 --friction 0.15 --compare-slip
+```
+
+`travel_ratio` 为沿指令方向的平均速度与目标速度之比，包含起步阶段。较高的行进效率仍可能伴随较大的累计滑移。对比时同时查看 `slip_mm`、`travel_ratio` 和 `yaw_deg`。
+
+### 低抓地力地面
+
+`--slick-floor` 用于测试弱方向抓地力明显下降的情况。单次仿真默认弱方向摩擦系数为 0.04，强方向为 0.45。可用 `--friction` 和 `--grip-ratio` 覆盖。此组合是压力测试条件，实机摩擦系数仍需标定。
+
+上位机使用 `--interactive --slick-floor`，默认开启 IMU。启动时确认显示“瓷砖调平已开启”。前后腿静站和行走均为 245 mm。前进仍为 0.145 m/s，满速支撑相 56%，标称抬脚 24 mm，轨迹中心相对髋关节后偏 27 mm。
+
+后退和左移根据横滚慢分量修正两只后脚的摆动高度，每侧最多 6 mm。后退满速支撑相 57.5%，最后一步保留抬脚修正到落地。左移满速支撑相 54.5%，纵向半步幅补偿 2.45 mm。手动修改 `--duty-factor` 时以指定的基础占空比为准。关闭 IMU 时退出这套调平。
+
+复现视频测试时，按 S 后退，按空格等四脚停稳，再按 A 左移，最后按空格收步。方向键松开后仍持续运动。日志默认写入 `logs/omni_*.csv`。仿真回放使用 `python -m tools.tile_replay`（需要 MuJoCo 环境），其 `candidate` 复用本版上位机控制器，`current` 保留上一版 245 mm 等高调平作对照。
+
+```bash
+./scripts/run_mujoco_sim.sh --slick-floor --compare-slip > build/slick_floor_compare.csv
+./scripts/run_mujoco_sim.sh --slick-floor --flat-stance --compare-leveling > build/flat_comparison.csv
+./scripts/run_dog_omni.sh --interactive --slick-floor --dry-run
+./scripts/run_dog_omni.sh --interactive --slick-floor
+```
+
+前两条仿真命令保留早期低摩擦和等高调平的对比。验证本版后退及左移请使用瓷砖回放。

@@ -42,6 +42,7 @@ from omni_gait_controller import (
     WALK_X_M_S,
     WALK_Y_M_S,
     TURN_RAD_S,
+    TileController,
     ImuState,
     OmniGaitConfig,
     OmniGaitController,
@@ -108,6 +109,8 @@ def sample_suspended_demo(elapsed_s: float) -> Tuple[str, OmniVelocityCmd, bool]
 
 
 def build_omni_config(args: argparse.Namespace) -> OmniGaitConfig:
+    low_friction = args.slick_floor or args.low_friction or args.support_low_friction or args.previous_low_friction or args.legacy_low_friction
+    height = args.step_height if args.step_height is not None else OmniGaitConfig.default_step_height(low_friction)
     return OmniGaitConfig(
         stand_height_m=args.stand_height,
         walk_height_m=args.walk_height,
@@ -115,7 +118,12 @@ def build_omni_config(args: argparse.Namespace) -> OmniGaitConfig:
         stand_x_offset_m=args.stand_x_offset,
         trot_period_s=args.trot_period,
         duty_factor=args.duty_factor,
-        step_height_m=args.step_height,
+        step_height_m=height,
+        low_friction=low_friction,
+        directional_compensation=not args.legacy_low_friction,
+        support_compensation=not args.previous_low_friction,
+        startup_compensation=not args.support_low_friction,
+        slick_floor=args.slick_floor,
         stance_sink_m=args.stance_sink,
         trot_vx_trim_m_s=args.vx_trim,
         imu_enabled=args.imu,
@@ -128,6 +136,10 @@ def build_omni_config(args: argparse.Namespace) -> OmniGaitConfig:
         imu_lpf_hz=args.imu_lpf_hz,
         max_attitude_dz_m=args.max_attitude_dz_mm / 1000.0,
     )
+
+
+def build_controller(cfg: OmniGaitConfig) -> OmniGaitController:
+    return TileController(cfg) if cfg.slick_floor else OmniGaitController(cfg)
 
 
 def build_tared_imu_state(
@@ -276,27 +288,34 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--imu", dest="imu", action="store_true", default=True, help="启用上位机 IMU 姿态闭环融合（默认开启）")
     p.add_argument("--no-imu", dest="imu", action="store_false", help="关闭 IMU 姿态闭环，以纯开环步态运行")
     p.add_argument("--no-imu-tare", action="store_true", help="关闭站稳自动扣除 IMU 静态安装零偏")
-    p.add_argument("--roll-kp", type=float, default=0.35, help="IMU Roll 比例调平增益（默认 0.35，温和防振荡）")
-    p.add_argument("--roll-kd", type=float, default=0.04, help="IMU Roll 角速度阻尼增益（默认 0.04）")
-    p.add_argument("--pitch-kp", type=float, default=0.35, help="IMU Pitch 比例调平增益（默认 0.35）")
-    p.add_argument("--pitch-kd", type=float, default=0.04, help="IMU Pitch 角速度阻尼增益（默认 0.04）")
-    p.add_argument("--yaw-kp", type=float, default=0.50, help="IMU Yaw 航向保持比例增益（默认 0.50）")
-    p.add_argument("--yaw-kd", type=float, default=0.08, help="IMU Yaw 角速度阻尼增益（默认 0.08）")
-    p.add_argument("--imu-lpf-hz", type=float, default=12.0, help="IMU 姿态调平低通滤波截止频率 Hz（默认 12.0）")
-    p.add_argument("--max-attitude-dz-mm", type=float, default=30.0, help="IMU 单腿高度调平最大幅值 mm（默认 30 mm）")
+    defaults = OmniGaitConfig.usb_defaults()
+    p.add_argument("--roll-kp", type=float, default=defaults.roll_kp, help="IMU Roll 比例调平增益（默认 0.35，温和防振荡）")
+    p.add_argument("--roll-kd", type=float, default=defaults.roll_kd, help="IMU Roll 角速度阻尼增益（默认 0.04）")
+    p.add_argument("--pitch-kp", type=float, default=defaults.pitch_kp, help="IMU Pitch 比例调平增益（默认 0.35）")
+    p.add_argument("--pitch-kd", type=float, default=defaults.pitch_kd, help="IMU Pitch 角速度阻尼增益（默认 0.04）")
+    p.add_argument("--yaw-kp", type=float, default=defaults.yaw_kp, help="IMU Yaw 航向保持比例增益（默认 0.50）")
+    p.add_argument("--yaw-kd", type=float, default=defaults.yaw_kd, help="IMU Yaw 角速度阻尼增益（默认 0.08）")
+    p.add_argument("--imu-lpf-hz", type=float, default=defaults.imu_lpf_hz, help="IMU 姿态调平低通滤波截止频率 Hz（默认 12.0）")
+    p.add_argument("--max-attitude-dz-mm", type=float, default=defaults.max_attitude_dz_m * 1000, help="IMU 单腿高度调平最大幅值 mm（默认 30 mm）")
     p.add_argument("--max-tilt-deg", type=float, default=35.0, help="IMU 倾角安全保护上限 deg（超过立即停机，默认 35°）")
     p.add_argument("--imu-timeout-ms", type=float, default=250.0, help="IMU 数据超时保护阈值 ms（默认 250 ms）")
     p.add_argument("--vx", type=float, default=0.0, help=f"固定前进速度 m/s（+X 向前，键盘前进 {WALK_X_M_S:.3f}）")
     p.add_argument("--vy", type=float, default=0.0, help=f"固定横移速度 m/s（+Y 向左，键盘横移 {WALK_Y_M_S:.3f}）")
     p.add_argument("--wz", type=float, default=0.0, help=f"固定转向角速度 rad/s（+Z 左转，键盘转向 {TURN_RAD_S:.2f}）")
-    p.add_argument("--vx-trim", type=float, default=0.0, help="全膝后弯步态 X 方向微调补偿 m/s（悬空 0.0，落地可设 0.015）")
+    p.add_argument("--vx-trim", type=float, default=defaults.trot_vx_trim_m_s, help="全膝后弯步态 X 方向微调补偿 m/s（悬空 0.0，落地可设 0.015）")
     p.add_argument("--always-trot", action="store_true", help="零速度时保持原地踏步")
     p.add_argument("--duration", type=float, default=6.0, help="固定速度模式运行秒数（默认 6.0 s）")
-    p.add_argument("--stand-height", type=float, default=OmniGaitConfig.stand_height_m, help="前腿标称站高 m（默认 %(default).3f）")
-    p.add_argument("--walk-height", type=float, default=OmniGaitConfig.walk_height_m, help="行走时前后腿中较高一对的标称高度 m（默认 %(default).3f）")
-    p.add_argument("--rear-height-offset-mm", type=float, default=OmniGaitConfig.rear_height_offset_m * 1000, help="后腿比前腿增加的标称站高 mm（默认 %(default)g，0 为等高）")
+    p.add_argument("--stand-height", type=float, default=0.245, help="前腿标称站高 m（默认 %(default).3f）")
+    p.add_argument("--walk-height", type=float, default=0.245, help="行走时前后腿中较高一对的标称高度 m（默认 %(default).3f）")
+    p.add_argument("--rear-height-offset-mm", type=float, default=0.0, help="后腿比前腿增加的标称站高 mm（默认 %(default)g，0 为等高）")
     p.add_argument("--stand-x-offset", type=float, default=OmniGaitConfig.stand_x_offset_m, help="足端 X 中心偏移 m（默认 %(default).3f）")
-    p.add_argument("--step-height", type=float, default=OmniGaitConfig.step_height_m, help="抬脚高度 m（默认 %(default).3f）")
+    profiles = p.add_mutually_exclusive_group()
+    profiles.add_argument("--slick-floor", action="store_true", help="低抓地力地面，前进和左移采用短抬脚及延长支撑，IMU 开启时加入后退及左移调平")
+    profiles.add_argument("--low-friction", action="store_true", help="启用低摩擦模式，优化前进和左移")
+    profiles.add_argument("--support-low-friction", action="store_true", help="使用上一版支撑补偿模式")
+    profiles.add_argument("--previous-low-friction", action="store_true", help="使用上一版方向优化模式")
+    profiles.add_argument("--legacy-low-friction", action="store_true", help="使用初版低摩擦模式")
+    p.add_argument("--step-height", type=float, default=None, help="抬脚高度 m（常规 0.028，低摩擦 0.026）")
     p.add_argument("--stance-sink", type=float, default=0.000, help="支撑腿中段主动下压预载 m（抵消双腿支撑下沉，悬空 0.0，落地建议 0.012）")
     p.add_argument("--trot-period", type=float, default=OmniGaitConfig.trot_period_s, help="步态周期 s（默认 %(default).2f）")
     p.add_argument("--duty-factor", type=float, default=OmniGaitConfig.duty_factor, help="支撑相占比（默认 %(default).2f）")
@@ -334,7 +353,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if not math.isfinite(args.rear_height_offset_mm):
         print("参数错误：后腿站高偏移必须是有限数值", file=sys.stderr)
         return 2
-    if args.rate <= 0.0 or args.trot_period <= 0.1 or args.step_height <= 0.0:
+    cfg = build_omni_config(args)
+    args.step_height = cfg.step_height_m
+    if args.rate <= 0.0 or args.trot_period <= 0.1 or not math.isfinite(cfg.step_height_m) or cfg.step_height_m <= 0.0:
         print("参数错误：rate / trot_period / step_height 必须为正数", file=sys.stderr)
         return 2
 
@@ -350,9 +371,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         args.other_max_torque_nm,
         thigh_max_torque_nm=args.thigh_max_torque_nm,
     )
-    cfg = build_omni_config(args)
     try:
-        ctrl = OmniGaitController(config=cfg)
+        ctrl = build_controller(cfg)
         stand_angles = validate_twelve_angles(
             joint_dict_to_twelve_tuple(ctrl.nominal_stance_angles_deg()),
             margin_deg=args.margin_deg,
@@ -380,7 +400,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     mode_str = "自动全向演示 (--demo)" if args.demo else ("终端键盘交互遥控" if interactive_mode else f"固定全向指令 (vx={args.vx:+.3f}, vy={args.vy:+.2f}, wz={args.wz:+.2f}, {args.duration:.1f}s)")
     imu_desc = (
-        f"开启 (R/P kp={cfg.roll_kp:.2f}/{cfg.pitch_kp:.2f}, kd={cfg.roll_kd:.2f}/{cfg.pitch_kd:.2f}, "
+        f"开启 (R/P kp={cfg.roll_kp:.2f}/{cfg.pitch_kp:.2f}, kd={cfg.roll_kd * cfg.attitude_rate_scale:.3f}/{cfg.pitch_kd * cfg.attitude_rate_scale:.3f}, "
         f"yaw_kp={cfg.yaw_kp:.2f}, LPF={cfg.imu_lpf_hz:.0f}Hz, 限幅±{args.max_attitude_dz_mm:.0f}mm)"
         if args.imu
         else "关闭（纯开环步态）"
@@ -389,13 +409,38 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print("DogH7 上位机全向步态控制（IMU 融合版，步态算法运行在上位机）")
     print(f"  运行模式: {mode_str}")
     print(f"  IMU 闭环: {imu_desc}")
+    if cfg.low_friction:
+        profile = "起步与支撑优化"
+        if args.slick_floor:
+            profile = "低抓地力地面"
+        elif args.legacy_low_friction:
+            profile = "初版"
+        elif args.previous_low_friction:
+            profile = "方向优化"
+        elif args.support_low_friction:
+            profile = "支撑补偿"
+        print(f"  低摩擦模式已启用，{profile}")
+        if isinstance(ctrl, TileController) and cfg.imu_enabled:
+            back_duty = ctrl.back.duty if cfg.duty_factor == OmniGaitConfig.duty_factor else cfg.duty_factor
+            left_duty = ctrl.left.duty if cfg.duty_factor == OmniGaitConfig.duty_factor else cfg.duty_factor
+            print(f"  瓷砖调平已开启，满速支撑相 前进 {cfg.duty_factor + .04:.1%} | "
+                  f"后退 {back_duty:.1%} | 左移 {left_duty + .055:.1%}")
+        elif cfg.directional_compensation and cfg.support_compensation:
+            left_extra = 5.5 if cfg.slick_floor else (4 if cfg.startup_compensation else 3)
+            forward_extra = 4 if cfg.slick_floor else 2.5
+            print(f"  前进支撑相增加 {forward_extra} 个百分点，左移增加 {left_extra} 个百分点")
     print(
         f"  步态参数: 周期 T={cfg.trot_period_s:.2f}s | 抬脚 h={cfg.step_height_m*1000:.0f}mm | "
         f"支撑预压={cfg.stance_sink_m*1000:.0f}mm | 前/后站高={cfg.stand_height_m*1000:g}/{(cfg.stand_height_m+cfg.rear_height_offset_m)*1000:g}mm | "
         f"占空比={cfg.duty_factor:.2f} | 步频={1/cfg.trot_period_s:.2f}Hz | 控制频率={args.rate:.0f}Hz"
     )
+    if cfg.slick_floor:
+        print(f"  前进满速抬脚 {cfg.step_height_m*1000*12/13:.1f} mm，前进轨迹中心后偏 "
+              f"{7 - cfg.stand_x_offset_m*1000:g} mm")
+        print(f"  后退和左移调平: {'开启' if cfg.imu_enabled else '关闭'}（随 IMU 闭环切换）")
     print("  平滑落脚已开启，摆腿首尾水平速度与支撑段衔接")
-    print(f"  行走标称高度 {cfg.walk_height_m*1000:g} mm | 足端 X 偏移 {cfg.stand_x_offset_m*1000:g} mm | 抬脚渐增 {cfg.lift_ramp_s:g} s | "
+    lift_time = "前进/左移 0.45，其他 1.2" if cfg.fast_start_enabled else f"{cfg.lift_ramp_s:g}"
+    print(f"  行走标称高度 {cfg.walk_height_m*1000:g} mm | 足端 X 偏移 {cfg.stand_x_offset_m*1000:g} mm | 抬脚渐增 {lift_time} s | "
           f"膝关节下限预留 {cfg.knee_reserve_deg:g}°")
     print(
         f"  电机侧超速报警（仅提示） 膝 {MOTOR_SPEED_WARN_RAD_S['A']:.1f} | "
@@ -657,6 +702,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                     reader.latest_imu.yaw_deg,
                                 )
                                 ctrl.yaw_target_rad = 0.0
+                                if isinstance(ctrl, TileController):
+                                    ctrl.clear_leveling_history()
                                 print(
                                     f"\n[遥控] 已重新清零 IMU 零偏: roll={imu_bias_deg[0]:+.2f}°, "
                                     f"pitch={imu_bias_deg[1]:+.2f}°, yaw={imu_bias_deg[2]:+.2f}°",
